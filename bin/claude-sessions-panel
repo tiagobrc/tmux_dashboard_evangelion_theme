@@ -34,6 +34,8 @@ GREY = "\033[37m"                                         # secondary text: dim 
 LEVEL = {1: "\033[1;33m", 2: "\033[1;91m"}                # context past CTX_WARN_K yellow, past CTX_CLEAR_K bright red
 RED = LEVEL[2]
 DOT = {"busy": "\033[1;97m", "idle": "\033[32m", "shell": "\033[36m"}   # busy is bold white: yellow means a threshold
+# Needs you (claude-state-hook's @claude_state): rank, glyph in place of the dot, its colour (None: the warm tint)
+NEED = {"blocked": (0, "▲", RED), "error": (1, "✘", RED), "done": (2, "●", None)}
 FRAME_EVERY = 3                                           # seconds between frames
 CTX_EVERY = 10                                            # seconds between build()s (titles, spend, transcript usage)
 NUDGE_EVERY = 60                                          # seconds between nudge checks, visible or not
@@ -52,8 +54,7 @@ def warm_tint():
 
 
 # ---- text that fits: cells, not characters (titles can hold wide characters) ----
-def _w(ch):
-    return 0 if unicodedata.combining(ch) else 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+_w = dashlib.cw   # 0 for marks, U+FE0F and the zero-width joiner; 2 for wide
 
 
 def cells(s):
@@ -106,13 +107,15 @@ def contexts():
 
 
 def tmux_panes():
-    """{pane_id: (session, window_index, pane_title, window_id)} of every tmux pane; {} when tmux does not answer."""
-    fmt = SEP.join(["#{pane_id}", "#{session_name}", "#{window_index}", "#{pane_title}", "#{window_id}"])
+    """{pane_id: (session, window_index, pane_title, window_id, @claude_state, @claude_state_at)} of every tmux pane;
+    {} when tmux does not answer. The state comes from claude-state-hook."""
+    fmt = SEP.join(["#{pane_id}", "#{session_name}", "#{window_index}", "#{pane_title}", "#{window_id}",
+                    "#{@claude_state}", "#{@claude_state_at}"])
     try:
         out = subprocess.run(["tmux", "list-panes", "-a", "-F", fmt], capture_output=True, text=True, timeout=3).stdout
     except (OSError, subprocess.SubprocessError):
         return {}
-    return {p[0]: tuple(p[1:]) for p in (l.split(SEP) for l in out.splitlines()) if len(p) == 5}
+    return {p[0]: tuple(p[1:]) for p in (l.split(SEP) for l in out.splitlines()) if len(p) == 7}
 
 
 def here(panes):
@@ -146,13 +149,19 @@ def sessions(panes, by_id, now):
                     + (d.get("name") or Path(d.get("cwd") or "").name or sid[:8]),
                     "status": "busy" if any(x.get("status") == "busy" for x in ds) else d.get("status") or "?",
                     "last": max(map(last_of, ds)), "ctx": cs.context(row or {"id": sid, "usage": None}, now),
-                    "spent": row.get("spent")})
+                    "spent": row.get("spent"),
+                    "need": pane[4] if pane and pane[4] in NEED else None,
+                    "need_at": int(pane[5]) if pane and pane[4] in NEED and pane[5].isdigit() else 0})
     return out
 
 
 def order(x):
-    """Busy first, then warm (least time left first), then cold by cost to wake (dearest first), then no context yet."""
+    """Sessions that need you first (a permission prompt, then an error, then a finished turn nobody has looked at; the
+    longest waiting first), then busy, then warm (least time left first), then cold by cost to wake (dearest first),
+    then no context yet."""
     c = x["ctx"]
+    if x.get("need"):
+        return (-1, NEED[x["need"]][0], x["need_at"])
     if x["status"] == "busy":
         return (0, -x["last"])
     if c and c["warm"]:
@@ -183,8 +192,11 @@ def title_line(items, width, tint):
     busy = sum(1 for x in items if x["status"] == "busy")
     warm = sum(1 for x in items if x["ctx"] and x["ctx"]["warm"])
     big = sum(1 for x in items if x["ctx"] and x["ctx"]["level"] == 2)
-    pieces = [(rank, t) for rank, k, t in ((3, busy, f"{busy} busy"), (1, warm, f"{tint}{warm} warm{OFF}"),
-                                                 (4, big, f"{RED}{big} over {cs.CTX_CLEAR // 1000}K{OFF}")) if k]
+    need = sum(1 for x in items if x.get("need"))
+    blocked = any(x.get("need") in ("blocked", "error") for x in items)
+    pieces = [(rank, t) for rank, k, t in ((5, need, f"{RED if blocked else tint}{need} need{'s' * (need == 1)} you{OFF}"),
+                                           (3, busy, f"{busy} busy"), (1, warm, f"{tint}{warm} warm{OFF}"),
+                                           (4, big, f"{RED}{big} over {cs.CTX_CLEAR // 1000}K{OFF}")) if k]
     while True:
         line = f" {BOLD}{n} Claude session{'s' * (n != 1)}{OFF}" + "".join(f"{GREY} · {OFF}{t}" for _, t in pieces)
         if cells(line) <= width or not pieces:
@@ -248,7 +260,12 @@ def render():
         tint_step = tint if ctx.get("warm") else ""
         tint_warm = (LEVEL[1] if hurry(x, minutes, big=False) else text) if ctx.get("warm") else ""
         style = {"ctx": LEVEL.get(ctx.get("level"), ""), "step": tint_step, "warm": tint_warm, "spent": "", "used": GREY}
-        line = (f" {x['label']:>{lab}} {DOT.get(x['status'], '')}{'●' if x['status'] in DOT else '○'}{OFF} {twice}{title}"
+        if x.get("need"):
+            _, glyph, colour = NEED[x["need"]]
+            dot = f"{colour or tint}{glyph}{OFF}"
+        else:
+            dot = f"{DOT.get(x['status'], '')}{'●' if x['status'] in DOT else '○'}{OFF}"
+        line = (f" {x['label']:>{lab}} {dot} {twice}{title}"
                 + "".join(f" {' ' * (w[k] - cells(c[k]))}{style[k]}{c[k]}{OFF}" for k in cols_on))
         out.append(clip(line, width))
     if hidden:
@@ -349,12 +366,20 @@ def main():
     threading.Thread(target=nudger, daemon=True).start()
     screen, drawing = dashlib.Screen(), threading.Lock()
 
+    again = [False]
+
     def draw(*_):
-        if drawing.acquire(blocking=False):               # SIGWINCH can land mid-frame
-            try:
+        if not drawing.acquire(blocking=False):           # SIGWINCH landed mid-frame: that frame draws once more,
+            again[0] = True                               # at the new size, instead of waiting for the next tick
+            return
+        try:
+            while True:
+                again[0] = False
                 screen.show(dashlib.safe(render))
-            finally:
-                drawing.release()
+                if not again[0]:
+                    break
+        finally:
+            drawing.release()
 
     sys.stdout.write("\033[?25l\033[2J")
     signal.signal(signal.SIGWINCH, draw)                  # redraw on a layout change, not at the next tick

@@ -99,6 +99,36 @@ else:
     print("set statusLine -> claude-statusline in ~/.claude/settings.json")
 PY
 
+# ---- Claude Code hooks: which session needs you (tabs, status-right, prefix + a, the sessions pane) ----------------
+# claude-state-hook marks the session's tmux window; it is added beside any hooks already there, never in their place.
+python3 - <<'PY'
+import json, os, shutil, time
+p = os.path.expanduser("~/.claude/settings.json")
+cmd = os.path.expanduser("~/.local/bin/claude-state-hook")
+events = {"UserPromptSubmit": "prompt", "PermissionRequest": "permission", "Notification": "notification",
+          "PostToolUse": "tool", "Stop": "stop", "StopFailure": "failure", "SessionStart": "start", "SessionEnd": "end"}
+try:
+    d = json.load(open(p))
+except FileNotFoundError:
+    d = {}
+hooks = d.setdefault("hooks", {})
+added = []
+for event, arg in events.items():
+    entries = hooks.setdefault(event, [])
+    if any("claude-state-hook" in h.get("command", "") for e in entries for h in e.get("hooks", [])):
+        continue
+    entries.append({"hooks": [{"type": "command", "command": f"{cmd} {arg}", "timeout": 5}]})
+    added.append(event)
+if added:
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    if os.path.exists(p):
+        shutil.copy2(p, p + time.strftime(".bak-%Y%m%d-%H%M%S"))
+    json.dump(d, open(p, "w"), indent=2)
+    print("added claude-state-hook to ~/.claude/settings.json for " + ", ".join(added))
+else:
+    print("claude-state-hook already in ~/.claude/settings.json")
+PY
+
 # ---- stamp the rate-limit readings already on disk ----------------------------------------------------------------
 # claude-usage-panel picks the most recently taken reading of a window, by the stamp claude-statusline writes
 # (_limits_seen_at). Snapshots saved before that existed have no stamp, and their first save would date a reading

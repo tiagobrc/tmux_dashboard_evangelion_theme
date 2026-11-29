@@ -1,0 +1,57 @@
+#!/bin/sh
+# Claude Code hook: mark this session's tmux window with what the session is doing, so the tab strip, the "needs you"
+# strip in status-right, `prefix a` (tmux-claude-next) and the sessions pane can show which session needs you.
+#
+#   @claude_state     working | blocked | done | error | seen   (unset: nothing to say)
+#   @claude_state_at  epoch seconds of the last change
+#
+# usage, one entry per event in ~/.claude/settings.json (install.sh adds them):
+#   UserPromptSubmit -> prompt      working
+#   PermissionRequest -> permission blocked: a permission dialog is open
+#   Notification     -> notification blocked for a permission prompt / question; other notifications are ignored
+#   PostToolUse      -> tool        blocked -> working once the dialog was answered (one tmux call, nothing else)
+#   Stop             -> stop        done, or seen when the window is on screen
+#   StopFailure      -> failure     error (API error ended the turn)
+#   SessionStart / SessionEnd -> start / end   cleared
+#
+# Runs on every tool call (PostToolUse), so: plain sh, no python, at most one tmux call per event, never a line of
+# output, always exit 0 - a failing hook would show an error in the session.
+[ -n "$CLAUDE_STATE_DEBUG" ] && echo "$(date +%T) $1 pane=$TMUX_PANE" >>"$CLAUDE_STATE_DEBUG" 2>/dev/null   # opt-in log
+[ -n "$TMUX_PANE" ] || { cat >/dev/null 2>&1; exit 0; }
+PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+P="$TMUX_PANE"
+now=$(date +%s)
+
+mark() {   # mark STATE: set it and its time in one tmux call (setting an option redraws the status lines)
+    tmux set -w -t "$P" @claude_state "$1" \; set -w -t "$P" @claude_state_at "$now" >/dev/null 2>&1
+}
+
+case "$1" in
+    prompt)
+        cat >/dev/null 2>&1; mark working ;;
+    permission)
+        cat >/dev/null 2>&1; mark blocked ;;
+    notification)
+        payload=$(cat 2>/dev/null)
+        case "$payload" in
+            *'"permission_prompt"'*|*'"elicitation_dialog"'*|*'"agent_needs_input"'*) mark blocked ;;
+        esac ;;
+    tool)
+        cat >/dev/null 2>&1
+        tmux if -F -t "$P" '#{==:#{@claude_state},blocked}' \
+            "set -w -t $P @claude_state working ; set -w -t $P @claude_state_at $now" >/dev/null 2>&1 ;;
+    stop)
+        cat >/dev/null 2>&1
+        # on screen right now (its window is the current one of an attached session): you saw it finish
+        tmux if -F -t "$P" '#{&&:#{window_active},#{session_attached}}' \
+            "set -w -t $P @claude_state seen ; set -w -t $P @claude_state_at $now" \
+            "set -w -t $P @claude_state done ; set -w -t $P @claude_state_at $now" >/dev/null 2>&1 ;;
+    failure)
+        cat >/dev/null 2>&1; mark error ;;
+    start|end)
+        cat >/dev/null 2>&1
+        tmux set -wu -t "$P" @claude_state \; set -wu -t "$P" @claude_state_at >/dev/null 2>&1 ;;
+    *)
+        cat >/dev/null 2>&1 ;;
+esac
+exit 0

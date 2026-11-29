@@ -11,10 +11,50 @@ No credentials are read and nothing leaves the machine.
 Claude Code runs it for every session on every refresh, so it must never fail: python3 -S (no site-packages, none
 needed: a faster start), a bad input prints nothing, and a failed save still prints the line.
 """
-import json, os, sys, time
+import json, os, subprocess, sys, time
 from pathlib import Path
 
 OUT = Path.home() / ".claude" / "dash" / "status"
+CONFIG = Path.home() / ".config" / "tmux-dashboard" / "config"
+
+
+def setting_k(key, default):
+    """A threshold in thousands of tokens: the environment, else ~/.config/tmux-dashboard/config, else the default
+    (the same lookup as claude_sessions.setting_num, which this script cannot import under -S)."""
+    raw = os.environ.get(key)
+    if raw is None:
+        try:
+            for line in CONFIG.read_text().splitlines():
+                k, sep, v = line.partition("=")
+                if sep and k.strip() == key:
+                    raw = v.split(" #")[0].strip().strip("'\"")
+                    break
+        except OSError:
+            pass
+    try:
+        return float(raw) * 1000 if raw not in (None, "") else default * 1000
+    except ValueError:
+        return default * 1000
+
+
+def ctx_level(data):
+    """'clear' past CTX_CLEAR_K, 'warn' past CTX_WARN_K, else '' - the tint of this session's tab number."""
+    cw = data.get("context_window") or {}
+    u = cw.get("current_usage") or {}
+    tokens = sum(u.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+    if not tokens:
+        return ""
+    return "clear" if tokens >= setting_k("CTX_CLEAR_K", 400) else "warn" if tokens >= setting_k("CTX_WARN_K", 200) else ""
+
+
+def tag_window(data, prev_level):
+    """Set @claude_ctx on this session's tmux window when the level changed (one tmux call, only then)."""
+    pane = os.environ.get("TMUX_PANE")
+    level = ctx_level(data)
+    if pane and level != prev_level:
+        args = ["set", "-w", "-t", pane, "@claude_ctx", level] if level else ["set", "-wu", "-t", pane, "@claude_ctx"]
+        subprocess.run(["tmux", *args], capture_output=True, timeout=2)
+    return level
 
 
 def pct(v):
@@ -60,6 +100,15 @@ def main():
         return
     sid = str(data.get("session_id") or "unknown").replace("/", "_")
     data["_saved_at"] = time.time()
+    try:
+        with open(OUT / f"{sid}.json") as fh:
+            prev_level = json.load(fh).get("_ctx_level")
+    except (OSError, ValueError, AttributeError):
+        prev_level = None
+    try:
+        data["_ctx_level"] = tag_window(data, prev_level)
+    except Exception:                                 # never worth losing the status line over
+        pass
     try:
         data["_limits_seen_at"] = seen_at(sid, data)
     except Exception:                                 # never worth losing the status line over

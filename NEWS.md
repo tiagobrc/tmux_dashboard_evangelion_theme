@@ -1,5 +1,46 @@
 # tmux-dashboard news
 
+## 2026-11-29: which session needs you
+
+- **The hook.** `claude-state-hook` runs on Claude Code's prompt, permission, notification, tool, stop and session
+  events and sets the tmux window option `@claude_state`: `working`, `blocked` (a permission prompt or question),
+  `done` (finished, not looked at), `error`, or `seen`. It is plain `sh`, makes at most one tmux call per event, prints
+  nothing and always exits 0 (~20 ms). `install.sh` adds it beside the hooks already in `~/.claude/settings.json`.
+- **Tabs** show `▲` / `✘` / `●` before the number; the number is tinted by context size (`@claude_ctx`).
+- **status-right** lists every window that needs you across all tmux sessions, as pure tmux formats (`#{S:#{W:…}}`),
+  so it changes the moment the hook fires, with no polling.
+- **`prefix a`** (`tmux-claude-next`) jumps to the next one: permission prompts, then errors, then finished turns,
+  oldest first.
+- **Seen.** Switching to a window marks a finished or failed turn seen (`session-window-changed` and
+  `client-session-changed` hooks); a permission prompt stays until answered.
+- **The sessions pane** sorts these sessions first and counts them in its title ("2 need you").
+- **The wheel over the status bar no longer switches windows.** tmux's default `WheelUpStatus` / `WheelDownStatus`
+  moved one tab per notch, so a trackpad brush over the tab strip landed several tabs away.
+
+## 2026-11-29: bug sweep
+
+- **Sensors.** macmon now and then returns another sensor's value for the power draw (3539 W and 990 W were seen on a
+  ~40 W Mac Studio). One such sample set the peak and flattened the power sparkline for the 27 minutes it stayed in the
+  history. Readings of 1000 W or more are dropped, the peak sits on the `Pwr` line, and the cpu/gpu/ram row shows only
+  when its parts add up to 1 W or more (macmon reads ~0 for them on an M3 Ultra; 0.1 W of noise made it flicker). A fan
+  without a maximum no longer turns the whole pane into an error.
+- **Wide characters.** One width rule for every panel (`dashlib.cw`, `cells`, `cut`, `fit`): the emoji variation
+  selector and the zero-width joiner take no cell. Spotify clipped titles by characters and never cut its lines, so a
+  Japanese title wrapped and scrolled its 2-row pane. The slurm, weather and local-jobs panels cut by cells too, and
+  end a cut line in `…`.
+- **`tmux-dashboard`.** Flags may come anywhere (`tmux-dashboard -d main` made a session called `-d`), and an explicit
+  index that is taken inserts before it, as `tmux-sessions-window` does, instead of failing. The default slot follows
+  `base-index`.
+- **Local jobs.** A registry file whose pid now belongs to another process no longer claims that process's jobs, and a
+  bad `localjobs.state` is ignored instead of crash-looping the pane.
+- **SLURM.** A failed cache write no longer leaves the poll lock behind (all dashboards stopped polling for 180 s), and
+  a short `squeue` line no longer raises on every frame.
+- **Layout.** tmux calls under the layout lock time out after 5 s, and the lock is waited on for at most ~30 s, so one
+  hung call cannot queue every later resize behind it.
+- **Resizes.** The sessions and usage panes redraw at the new size when a resize lands mid-frame, instead of at the
+  next tick.
+- **Weather.** The day rows line up whatever the digits.
+
 ## 2026-11-11: the newest rate-limit reading wins, not the highest
 
 - **Limits.** After a free reset of the weekly allowance the pane read 16% while `/usage` said 2%. Each session's

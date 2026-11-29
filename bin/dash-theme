@@ -36,7 +36,14 @@ SLOGAN = "#{?#{==:#{pane_title},#{host}},#W,#{pane_title}}"
 # variant keeps its plain look. border = every pane edge, active = the selected pane's edge (deeper orange),
 # text = default text colour inside dash windows, tint = background of the selected dash pane.
 DASH_TINT = {"magi": {"border": "#a85a1c", "active": "#ff4400", "text": "#d9772b", "tint": "#1f0a00"}}
-THEMED_TMUX_OPTIONS = ["status-style", "message-style", "mode-style", "pane-border-style", "pane-active-border-style",
+# "Needs you" colours (claude-state-hook / @claude_state): alert = a permission prompt or an error, done = a finished turn
+# nobody has looked at, warn = context past CTX_WARN_K. Alert must stand out from the variant's accent: EVA-02's accent
+# is red, so its alert is yellow.
+ATTN = {"magi": {"alert": "#ff2a2a", "done": "#3cffd0", "warn": "#ffd000"},
+        "eva01": {"alert": "#ff2a2a", "done": "#ff9a3c", "warn": "#ffd000"},
+        "eva02": {"alert": "#ffd000", "done": "#3cffd0", "warn": "#f99d52"},
+        "default": {"alert": "red", "done": "green", "warn": "yellow"}}
+THEMED_TMUX_OPTIONS = ["status-right", "status-right-length", "status-style", "message-style", "mode-style", "pane-border-style", "pane-active-border-style",
                        "status-left", "status-left-length", "window-status-format", "window-status-current-format",
                        "window-status-separator"]
 
@@ -64,6 +71,36 @@ def tmux(*args):
     return subprocess.run(["tmux", *args], capture_output=True, text=True)
 
 
+def _is(state):
+    return "#{==:#{@claude_state},%s}" % state
+
+
+def mark(a, colour=None):
+    """The tab's "needs you" glyph: ▲ a permission prompt, ✘ an error, ● finished and not looked at; nothing otherwise.
+    `colour` overrides the attention colours (the current tab draws it in its own text colour)."""
+    al, dn = (colour, colour) if colour else (a["alert"], a["done"])
+    return ("#{?%s,#[fg=%s,bold]▲,#{?%s,#[fg=%s,bold]✘,#{?%s,#[fg=%s,bold]●,}}}"
+            % (_is("blocked"), al, _is("error"), al, _is("done"), dn))
+
+
+def num(a, plain):
+    """The window number, tinted by the session's context (@claude_ctx, set by claude-statusline): warn past
+    CTX_WARN_K, alert past CTX_CLEAR_K. `plain` restores the tab's own colour after it."""
+    return ("#{?#{==:#{@claude_ctx},clear},#[fg=%s],#{?#{==:#{@claude_ctx},warn},#[fg=%s],}}#I%s"
+            % (a["alert"], a["warn"], plain))
+
+
+def needs_you(a, sep_fg):
+    """status-right: every Claude window that needs you, in every tmux session - permission prompts first, then
+    errors, then finished turns - as `▲1:3 ✘0:2 ●1:7`. Pure tmux formats, so it changes the moment a hook sets the
+    option; prefix + a jumps to them in this order."""
+    def each(state, glyph, colour):
+        item = "#{?%s,#[fg=%s#,bold]%s#{session_name}:#{window_index}#[nobold] ,}" % (_is(state), colour, glyph)
+        return "#{S:#{W:%s}}" % item
+    body = each("blocked", "▲", a["alert"]) + each("error", "✘", a["alert"]) + each("done", "●", a["done"])
+    return f"#[fg={sep_fg}]{body}"
+
+
 def pin_block(tab, tab_cur, left):
     """Tab strip with pinned tabs. A window whose `@pinned` option is 1 (tmux-pin-tab; dash and sessions by default)
     is drawn in status-left, right after `left`, and left out of the scrolling window list - so it never scrolls
@@ -85,14 +122,20 @@ set -g status-left "{left}{strip}"
 def apply_tmux(variant):
     TMUX_THEME.parent.mkdir(exist_ok=True)
     if variant == "default":
+        a = ATTN["default"]
         TMUX_THEME.write_text("# dash-theme: default look (no other overrides)\n"
-                              + pin_block("#I:#W#{window_flags}", "#I:#W#{window_flags}", "[#{session_name}] "))
+                              + pin_block(mark(a) + "#[default]" + num(a, "#[default]") + ":#W#{window_flags}",
+                                          mark(a, "default") + "#I:#W#{window_flags}", "[#{session_name}] ")
+                              + f'set -g status-right-length 80\nset -g status-right "{needs_you(a, "default")}"\n')
     else:
         p, badge = palette(variant), VARIANTS[variant][0]
         t = DASH_TINT.get(variant, {})
         p = dict(p, grey_border=t.get("border", p["grey"]), active_border=t.get("active", p["accent"]))
-        tab = f"#[fg={p['muted']},bg={p['bg']}] #I #{{=/18/…:{SLOGAN}}} "
-        tab_cur = f"#[fg={p['bg']},bg={p['accent']},bold] #I {SLOGAN} #[fg={p['accent']},bg={p['bg']},nobold]{PL}"
+        a = ATTN[variant]
+        plain = f"#[fg={p['muted']},nobold]"
+        tab = f"#[fg={p['muted']},bg={p['bg']}] {mark(a)}{plain}{num(a, plain)} #{{=/18/…:{SLOGAN}}} "
+        tab_cur = (f"#[fg={p['bg']},bg={p['accent']},bold] {mark(a, p['bg'])}#I {SLOGAN} "
+                   f"#[fg={p['accent']},bg={p['bg']},nobold]{PL}")
         left = f"#[fg={p['accent']},bg={p['grey']},bold] {badge} #[fg={p['fg']},bg={p['grey']},nobold]#S #[fg={p['grey']},bg={p['bg']}]{PL} "
         TMUX_THEME.write_text(f"""# dash-theme: {variant} - generated, edit ~/.local/bin/dash-theme instead
 set -g status-style "bg={p['bg']},fg={p['accent']}"
@@ -100,7 +143,9 @@ set -g message-style "fg={p['bg']},bg={p['accent']},bold"
 set -g mode-style "fg={p['bg']},bg={p['second']}"
 set -g pane-border-style "fg={p['grey_border']}"
 set -g pane-active-border-style "fg={p['active_border']},bold"
-{pin_block(tab, tab_cur, left)}""")
+{pin_block(tab, tab_cur, left)}set -g status-right-length 80
+set -g status-right "{needs_you(a, p['muted'])}"
+""")
     hook = "source-file -q ~/.tmux/theme.conf"
     if TMUX_CONF.exists() and hook not in TMUX_CONF.read_text():
         with open(TMUX_CONF, "a") as fh:

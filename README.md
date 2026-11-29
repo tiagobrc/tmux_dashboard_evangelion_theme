@@ -60,11 +60,33 @@ can no longer be resumed or restored; its spend still counts if the dashboard ha
 
 | Key | Does |
 |---|---|
+| `prefix a` | the next Claude session that needs you, in any tmux session; again for the one after |
 | `prefix g` | the dashboard (window 0); recreated if you closed it |
 | `prefix S` | the session browser (window 1); recreated if you closed it |
 | `prefix T` | pin or unpin the current tab |
 | `prefix R` | close the gaps in the window numbers |
 | `prefix i` | let the pane under the cursor take keys, or stop it (dashboard panes ignore them) |
+
+## Which session needs you
+
+A Claude Code hook (`claude-state-hook`, added to `~/.claude/settings.json` by `install.sh`, beside any hooks already
+there) marks each session's tmux window:
+
+| Mark | Means | Goes away |
+|---|---|---|
+| `▲` red | waiting for a permission prompt or a question | when you answer it |
+| `✘` red | the turn ended in an API error | when you look at the window |
+| `●` accent | finished, and you have not looked yet | when you look at the window |
+
+- **Tabs** carry the mark before the window number. The number itself turns yellow past `CTX_WARN_K` and red past
+  `CTX_CLEAR_K`.
+- **status-right** lists every window that needs you, in every tmux session, as `▲1:3 ✘0:2 ●1:7`: permission prompts
+  first, then errors, then finished turns. So a tab that has scrolled away, or lives in the other tmux session, still
+  shows.
+- **`prefix a`** jumps there in the same order, oldest first, and says what it found.
+- **The sessions pane** lists those sessions first, with the mark in place of the dot, and counts them in its title.
+- A session finishing in the window you are looking at is marked seen at once. Sessions started before the hook was
+  installed are marked from their next turn on.
 
 ## The dashboard
 
@@ -84,6 +106,7 @@ can no longer be resumed or restored; its spend still counts if the dashboard ha
 - **Hidden means idle.** The panels and the session browser pause while no tmux client shows them, and catch up
   within ~4 s when you look. The nudge and the budget message still come.
 - **Stray keys do nothing.** A key cannot quit btop or pause Spotify. Use `prefix i` to type into one pane.
+- **The wheel never changes tabs.** Over the status bar it does nothing; tabs change by click.
 - **Errors stay contained.** A pane that dies is restarted. A panel error shows one red line; the traceback goes to
   `~/.claude/dash/panels.err`.
 - Every new tmux session gets a dash window, unless `TMUX_NO_AUTODASH=1`.
@@ -301,8 +324,6 @@ Settings go in `~/.config/tmux-dashboard/config` as `KEY=VALUE` lines. The templ
 
 - **The screensaver goes black** after showing the dashboard for a few seconds. It is on hold; the leading guess is in
   [docs/how-it-works.md](docs/how-it-works.md#screensaver).
-- **`tmux-dashboard <session> [index] [-d]`**: `-d` must be the third argument. Put in the index slot, it is read as a
-  window offset.
 
 ## Repository
 

@@ -1,0 +1,38 @@
+#!/bin/sh
+# prefix + a: jump to the next Claude window that needs you, across all tmux sessions.
+# Order: blocked on a permission prompt (oldest first), then ended in an error, then finished and not yet looked at
+# (oldest first). Pressing it again moves on to the next one. States come from claude-state-hook.
+#   usage: tmux-claude-next [client]     (the binding passes #{client_name}; the jump is made for that client)
+PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"; export LC_ALL=en_US.UTF-8   # cut -c counts characters, not bytes
+c="$1"
+cflag=""; [ -n "$c" ] && cflag="-c $c"
+cur=$(tmux display -p $cflag '#{window_id}' 2>/dev/null)
+
+list=$(tmux list-windows -a -F '#{@claude_state}	#{@claude_state_at}	#{window_id}	#{session_name}	#{window_index}	#{?#{==:#{pane_title},#{host}},#W,#{pane_title}}' 2>/dev/null |
+    awk -F'\t' 'BEGIN { r["blocked"] = 0; r["error"] = 1; r["done"] = 2 }
+                ($1 in r) { printf "%d\t%012d\t%s\t%s\t%s\t%s\t%s\n", r[$1], $2, $3, $4, $5, $1, $6 }' | sort)
+
+if [ -z "$list" ]; then
+    tmux display $cflag -d 1500 "MAGI: no session is waiting for you"
+    exit 0
+fi
+# the entry after the current window, wrapping round; the first one when the current window is not in the list
+pick=$(printf '%s\n' "$list" | awk -F'\t' -v cur="$cur" '
+    NR == 1 { first = $0 } found && !done { print; done = 1 } $3 == cur { found = 1 }
+    END { if (!done) print first }')
+wid=$(printf '%s' "$pick" | cut -f3)
+sess=$(printf '%s' "$pick" | cut -f4)
+idx=$(printf '%s' "$pick" | cut -f5)
+state=$(printf '%s' "$pick" | cut -f6)
+title=$(printf '%s' "$pick" | cut -f7 | sed 's/^[^[:alnum:](]* //; s/#/##/g' | cut -c1-50)
+at=$(printf '%s' "$pick" | cut -f2 | sed 's/^0*//')
+n=$(printf '%s\n' "$list" | wc -l | tr -d ' ')
+ago=""
+if [ -n "$at" ]; then
+    s=$(( $(date +%s) - at ))
+    if [ "$s" -lt 60 ]; then ago="${s}s"; elif [ "$s" -lt 3600 ]; then ago="$((s / 60))m"; else ago="$((s / 3600))h$((s % 3600 / 60))"; fi
+fi
+case "$state" in blocked) glyph="▲ waiting for permission" ;; error) glyph="✘ ended in an error" ;; *) glyph="● finished" ;; esac
+tmux switch-client $cflag -t "=$sess" \; select-window -t "$wid" \; \
+    display $cflag -d 2500 "$glyph ${ago:+$ago ago} · $sess:w$idx $title · $n waiting" 2>/dev/null
+exit 0
