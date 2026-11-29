@@ -6,6 +6,8 @@
   was 26 cells, two or three tabs, given away. "+N older" no longer counts the current tab when it is drawn from the
   older ones, so the number is what is actually hidden.
 - **Tab age**: a tab worked in during the last 15 minutes is red bold (ATTN `fresh`), not white bold.
+- **Hot tabs stay put**: among the red tabs the order is the order they turned hot (`@hot_since`, newest first), so
+  a background turn ending no longer shuffles them; a cold tab turning hot goes in front of them.
 
 ## 2026-11-29: disk throughput and the SentinelOne agent in MAGI
 

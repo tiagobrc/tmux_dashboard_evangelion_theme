@@ -27,6 +27,7 @@ SEP = "\x1f"
 TITLE_MAX = 18          # the tab format cuts a title to 18 cells (#{=/18/…:...})
 RIGHT_RESERVE = 38      # cells kept free for status-right when it cannot be measured
 RIGHT_SLACK = 4         # beyond its measured width: room for it to grow a little before the next refit
+HOT = 900               # worked in during the last 15 min: red bold (dash-theme age()), and its place is kept
 OLDER = "#[range=user|older]#[fg=#6a6a6a] +%d older #[norange]"   # a click opens the menu (tmux.conf)
 
 
@@ -74,6 +75,19 @@ def right_width(client):
     return RIGHT_RESERVE
 
 
+def hot(wid, work, since, seen, now):
+    """When the window last turned hot: its @work_at the first time it was stamped after a cold spell (no stamp for
+    HOT seconds). Kept in @hot_since; @hot_seen is the @work_at it was last checked against."""
+    num = lambda v: float(v) if re.fullmatch(r"\d+(\.\d+)?", v or "") else None
+    since, seen = num(since), num(seen)
+    if seen == work and since is not None:
+        return since
+    if since is None or seen is None or work - seen >= HOT:
+        since = work
+    tmux("set", "-w", "-t", wid, "@hot_since", str(int(since)), ";", "set", "-w", "-t", wid, "@hot_seen", str(int(work)))
+    return since
+
+
 def ago(secs):
     secs = max(int(secs), 0)
     return (f"{secs // 60}m" if secs < 3600 else f"{secs // 3600}h" if secs < 86400 else f"{secs // 86400}d")
@@ -94,15 +108,17 @@ def menu(client, older):
 
 def main(menu_client=None):
     fmt = SEP.join(["#{session_id}", "#{window_id}", "#{window_index}", "#{@pinned}", "#{@work_at}",
-                    "#{window_activity}", "#{pane_title}", "#{host}", "#{window_name}", "#{window_active}"])
+                    "#{window_activity}", "#{pane_title}", "#{host}", "#{window_name}", "#{window_active}",
+                    "#{@hot_since}", "#{@hot_seen}"])
     rows = [l.split(SEP) for l in tmux("list-windows", "-a", "-F", fmt).splitlines()]
-    rows = [r for r in rows if len(r) == 10]
+    rows = [r for r in rows if len(r) == 12]
     if not rows:
         return
     reg = None
     seed = []
     by_session = {}
-    for sid, wid, idx, pinned, work, act, title, host, name, active in rows:
+    now = time.time()
+    for sid, wid, idx, pinned, work, act, title, host, name, active, hot_since, hot_seen in rows:
         if not re.fullmatch(r"\d+(\.\d+)?", work or ""):
             if reg is None:
                 reg = registry_times()
@@ -110,9 +126,11 @@ def main(menu_client=None):
             seed.append(wid)
             seed_cmd = ("set", "-w", "-t", wid, "@work_at", work)
             tmux(*seed_cmd)
+        hot_since = hot(wid, float(work), hot_since, hot_seen, now)
         label = name if title == host else title
         by_session.setdefault(sid, []).append({"id": wid, "idx": idx, "pinned": pinned == "1", "work": float(work),
-                                                "label": re.sub(r"^[^\w(]\s+", "", label), "active": active == "1"})
+                                                "label": re.sub(r"^[^\w(]\s+", "", label), "active": active == "1",
+                                                "hot_since": hot_since})
     widths, narrowest = {}, {}
     for line in tmux("list-clients", "-F", "#{session_id} #{client_width} #{client_name}").splitlines():
         sid, w, client = (line.split(" ", 2) + ["", ""])[:3]
@@ -122,7 +140,10 @@ def main(menu_client=None):
                  .splitlines() if SEP in l)
     for sid, wins in by_session.items():
         pinned = [w for w in wins if w["pinned"]]
-        rest = sorted((w for w in wins if not w["pinned"]), key=lambda w: -w["work"])
+        # the hot tabs first, in the order they turned hot (newest first) - work in the background, a finished turn,
+        # does not shuffle them - then the rest by their last work
+        rest = sorted((w for w in wins if not w["pinned"]),
+                      key=lambda w: (0, -w["hot_since"]) if now - w["work"] < HOT else (1, -w["work"]))
         width = widths.get(sid, 200)
         right = right_width(narrowest.get(sid))
         # the current tab is drawn with its whole title (dash-theme's @tab_cur_fmt), so it takes its real width - and
@@ -133,7 +154,6 @@ def main(menu_client=None):
         if current:
             budget -= cur(current, 0) + 5                   # always drawn, wherever it falls in the order
         shown, used = [], 0
-        now = time.time()
         for w in rest:
             cut = 18 if now - w["work"] < 3600 else 12 if now - w["work"] < 86400 else 8   # dash-theme aged_title()
             need = 0 if w["active"] else cur(w, cut) + 5                 # " ▲12 title  "; the current one is counted

@@ -325,6 +325,9 @@ Close a session without losing its task.
   you worked in longest ago: your last prompt or Claude's last finished turn there (`@work_at`, stamped by
   `claude-state-hook`). A new window counts as just used. Window numbers never change, so `prefix <number>` still goes
   where it went; only the drawing order follows the work.
+- **Hot tabs keep their place.** A tab worked in during the last 15 minutes (red) keeps the place it took when it
+  turned hot: a turn ending in the background, or another prompt, does not move it among the other hot ones. It
+  falls back into the order by last work once it has been quiet for 15 minutes.
 - **Age shows in the colour and the length.** Red bold under 15 minutes, then greys fading at 1 hour and 1 day. Titles get 18
   characters under an hour, 12 under a day, 8 beyond, so more tabs fit.
 - **"+N older".** The tabs that do not fit the narrowest terminal showing the session - space alone decides, not
