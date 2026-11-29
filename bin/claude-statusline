@@ -4,7 +4,8 @@
 Claude Code pipes a JSON blob to this script on every status refresh. It holds
 what `/usage` shows (rate_limits: 5-hour / 7-day windows) and the session's
 context-window fill. We (1) save it to ~/.claude/dash/status/<session>.json for
-claude-usage-panel, and (2) print a compact one-line summary for the session.
+claude-usage-panel, with the time each rate-limit reading was first seen
+(_limits_seen_at, see seen_at), and (2) print a compact one-line summary.
 No credentials are read and nothing leaves the machine.
 
 Claude Code runs it for every session on every refresh, so it must never fail: python3 -S (no site-packages, none
@@ -23,6 +24,33 @@ def pct(v):
         return None
 
 
+def seen_at(sid, data, now=None):
+    """When each rate-limit reading in `data` was first seen, for claude-usage-panel.
+
+    Claude Code hands us the limits the session saw on its last API response, so an idle session keeps re-reporting an
+    old reading under a fresh save time, and the panel cannot tell which of several disagreeing sessions is current.
+    Usually it does not matter - usage only grows inside a window, so the highest reading is the newest - but a free
+    reset empties the window without moving resets_at, and then the stale reading is the higher one. So keep the time
+    a reading first appeared: carried over from the previous save while resets_at and the percentage are unchanged.
+    """
+    now = now or time.time()
+    try:
+        with open(OUT / f"{sid}.json") as fh:
+            prev = json.load(fh)
+        was = prev.get("rate_limits") or {}
+        stamps = prev.get("_limits_seen_at") or {}
+    except (OSError, ValueError, AttributeError):
+        was, stamps = {}, {}
+    out = {}
+    for key, w in (data.get("rate_limits") or {}).items():
+        if not isinstance(w, dict):
+            continue
+        before, old = was.get(key), stamps.get(key)
+        same = isinstance(before, dict) and all(before.get(k) == w.get(k) for k in ("resets_at", "used_percentage"))
+        out[key] = old if same and isinstance(old, (int, float)) else now
+    return out
+
+
 def main():
     try:
         data = json.load(sys.stdin)
@@ -32,6 +60,10 @@ def main():
         return
     sid = str(data.get("session_id") or "unknown").replace("/", "_")
     data["_saved_at"] = time.time()
+    try:
+        data["_limits_seen_at"] = seen_at(sid, data)
+    except Exception:                                 # never worth losing the status line over
+        pass
     try:
         OUT.mkdir(parents=True, exist_ok=True)
         tmp = OUT / f".tmp-{os.getpid()}"

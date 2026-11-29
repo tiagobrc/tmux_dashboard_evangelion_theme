@@ -110,7 +110,9 @@ can no longer be resumed or restored; its spend still counts if the dashboard ha
 ### Usage pane
 
 - **Limits.** The 5-hour and 7-day rate limits, as `/usage` shows them. `claude-statusline` feeds them, so the status
-  line must be set up.
+  line must be set up. Every session reports the limits it saw on its last response, so when they disagree the pane
+  takes the reading taken most recently, not the highest one - a free reset empties a window without moving its reset
+  time, and then the highest reading is the stale one.
 - **Spend.** What the transcripts would cost at API list prices: this month, its pace, last month, today, the last 7
   days and today's costliest session.
 - **Pace.** Where the month ends if the spending of the last `PACE_WINDOW_DAYS` days (7) carries on: month to date plus

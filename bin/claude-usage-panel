@@ -3,8 +3,10 @@
 
 The 5-hour and 7-day bars are the plan's rate limits, the numbers `/usage` shows, from the JSON that
 ~/.local/bin/claude-statusline saves for every session (~/.claude/dash/status/<session>.json). Idle sessions keep
-reporting the limits they last saw, so for each window we trust the newest reset time and, within it, the highest
-percentage (usage only grows inside a window).
+reporting the limits they last saw, so for each window we trust the newest reset time and, within it, the reading
+taken most recently (claude-statusline stamps it; the highest wins among readings of the same age, and while no
+snapshot carries a stamp yet). Not simply the highest: a free reset empties a window without moving its reset time,
+and then the stale reading is the higher one.
 
 Spend is what the transcripts would have cost at API list prices (what an Enterprise or API account is billed), every
 response once, subagents included - claude_sessions, counted in a background thread once a minute:
@@ -136,17 +138,24 @@ def load():
 
 def limit(status, key, now):
     """(resets_at, used %) of rate-limit window `key`: the newest reset time any snapshot reports and, among the
-    snapshots of that window (reset within 10 minutes of it), the highest percentage. None without a fresh reading."""
+    snapshots of that window (reset within 10 minutes of it), the reading taken most recently - the time
+    claude-statusline stamped in `_limits_seen_at` when the numbers last changed. The highest percentage wins among
+    readings of the same age, and among snapshots with no stamp at all (an old statusline, or a session that has not
+    refreshed since this one was installed), which is what every reading used to be judged by: usage only grows
+    inside a window, unless a free reset empties it without moving the reset time. None without a fresh reading."""
     got = []
     for s in status:
         w = (s.get("rate_limits") or {}).get(key) or {}
         r, p = w.get("resets_at"), w.get("used_percentage")
         if isinstance(r, (int, float)) and isinstance(p, (int, float)) and r > now:
-            got.append((r, p))
+            seen = (s.get("_limits_seen_at") or {}).get(key)
+            got.append((r, p, seen if isinstance(seen, (int, float)) else None))
     if not got:
         return None
-    newest = max(r for r, _ in got)
-    return newest, max(p for r, p in got if r >= newest - 600)
+    newest = max(r for r, _, _ in got)
+    window = [(p, seen) for r, p, seen in got if r >= newest - 600]
+    fresh = max((seen for _, seen in window if seen is not None), default=None)
+    return newest, max(p for p, seen in window if fresh is None or seen == fresh)
 
 
 def limit_lines(status, now, width):

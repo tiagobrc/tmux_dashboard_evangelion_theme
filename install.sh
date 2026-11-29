@@ -99,6 +99,53 @@ else:
     print("set statusLine -> claude-statusline in ~/.claude/settings.json")
 PY
 
+# ---- stamp the rate-limit readings already on disk ----------------------------------------------------------------
+# claude-usage-panel picks the most recently taken reading of a window, by the stamp claude-statusline writes
+# (_limits_seen_at). Snapshots saved before that existed have no stamp, and their first save would date a reading
+# taken days ago to today, so age them here from the session's last response in its transcript - once, per snapshot.
+python3 - <<'PY'
+import datetime, glob, json, os
+
+def last_response(path):
+    """When this session last had an API response - the age of the rate limits the statusline saw with it."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 262_144))        # the tail is enough: a response is a few kB
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+        for line in reversed(lines):
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue                                 # a clipped first line, or a half-written last one
+            if d.get("type") == "assistant" and d.get("timestamp"):
+                return datetime.datetime.fromisoformat(d["timestamp"].replace("Z", "+00:00")).timestamp()
+    except OSError:
+        pass
+    return None
+
+done = 0
+for f in glob.glob(os.path.expanduser("~/.claude/dash/status/*.json")):
+    try:
+        d = json.load(open(f))
+    except (OSError, ValueError):
+        continue
+    limits = d.get("rate_limits") or {}
+    if not limits or d.get("_limits_seen_at"):
+        continue                                         # nothing to age, or claude-statusline stamped it already
+    when = last_response(d.get("transcript_path") or "") or d.get("_saved_at")
+    if not when:
+        continue
+    d["_limits_seen_at"] = {k: when for k, v in limits.items() if isinstance(v, dict)}
+    tmp = f + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(d, fh)
+    os.replace(tmp, f)                                   # atomic: the panel never sees a half-written file
+    done += 1
+print(f"stamped {done} rate-limit snapshot{'s' * (done != 1)} from the session's last response" if done
+      else "no unstamped rate-limit snapshots")
+PY
+
 # ---- theme -------------------------------------------------------------------------------------------------------
 if [ -n "$theme" ]; then
     repo=~/.local/share/dash-theme/MAGI-theme

@@ -1,5 +1,21 @@
 # tmux-dashboard news
 
+## 2026-11-11: the newest rate-limit reading wins, not the highest
+
+- **Limits.** After a free reset of the weekly allowance the pane read 16% while `/usage` said 2%. Each session's
+  status line reports the limits it saw on its *last API response*, and it keeps re-reporting them, under a fresh save
+  time, for as long as it is open. The pane resolved the disagreement by taking the highest percentage of the window,
+  which is right while usage only grows - but a free reset empties the window without moving its reset time, and from
+  then on the highest reading is the stalest one (here: 16% from a session idle since the night before, against 2%
+  from the sessions that had run since).
+- `claude-statusline` now records when each reading was first seen (`_limits_seen_at`, carried over while the reset
+  time and the percentage do not change) and the pane takes the most recent one. The highest still wins among readings
+  of the same age, and while no snapshot carries a stamp.
+- `install.sh` ages the snapshots already on disk from each session's last response, so the pane is right immediately
+  instead of after the next reading.
+- `tests/test_limits.py` and `tests/test_statusline.py` cover both, including the free reset and the old behaviour
+  where nothing is stamped.
+
 ## 2026-11-06: the month's pace follows the last 7 days
 
 - **Pace.** The projection for the month was `month to date / days gone x days in the month`. Spending raised it at
