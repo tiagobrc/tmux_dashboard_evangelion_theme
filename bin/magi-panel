@@ -19,7 +19,7 @@ shows the window nothing is read.
     magi-panel           run in a pane
     magi-panel --once    print one frame (two samples, 1 s apart) and exit
 """
-import ctypes, json, os, re, shutil, socket, struct, subprocess, sys, time
+import ctypes, json, os, re, shutil, socket, struct, subprocess, sys, threading, time
 from collections import deque
 from pathlib import Path
 
@@ -192,6 +192,106 @@ def volumes():
     return out
 
 
+# ---- disk throughput: the IOBlockStorageDriver byte counters, through IOKit (0.2 ms; a forked ioreg takes 40) ----
+try:
+    _iokit = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
+    _cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    _vp, _u32 = ctypes.c_void_p, ctypes.c_uint32
+    _iokit.IOServiceMatching.restype, _iokit.IOServiceMatching.argtypes = _vp, [ctypes.c_char_p]
+    _iokit.IOServiceGetMatchingServices.argtypes = [_u32, _vp, ctypes.POINTER(_u32)]
+    _iokit.IOIteratorNext.restype, _iokit.IOIteratorNext.argtypes = _u32, [_u32]
+    _iokit.IOObjectRelease.argtypes = [_u32]
+    _iokit.IORegistryEntryCreateCFProperty.restype = _vp
+    _iokit.IORegistryEntryCreateCFProperty.argtypes = [_u32, _vp, _vp, _u32]
+    _cf.CFStringCreateWithCString.restype, _cf.CFStringCreateWithCString.argtypes = _vp, [_vp, ctypes.c_char_p, _u32]
+    _cf.CFDictionaryGetValue.restype, _cf.CFDictionaryGetValue.argtypes = _vp, [_vp, _vp]
+    _cf.CFNumberGetValue.argtypes, _cf.CFRelease.argtypes = [_vp, ctypes.c_int, _vp], [_vp]
+    _K = [_cf.CFStringCreateWithCString(None, k, 0x08000100) for k in (b"Statistics", b"Bytes (Read)", b"Bytes (Write)")]
+except (OSError, AttributeError):
+    _iokit = None
+
+
+def disk_bytes():
+    """(read, written) bytes since boot, all disks together; None when IOKit does not answer."""
+    if not _iokit:
+        return None
+    it = _u32()
+    if _iokit.IOServiceGetMatchingServices(0, _iokit.IOServiceMatching(b"IOBlockStorageDriver"), ctypes.byref(it)):
+        return None
+    tot = [0, 0]
+    try:
+        while entry := _iokit.IOIteratorNext(it):
+            d = _iokit.IORegistryEntryCreateCFProperty(entry, _K[0], None, 0)
+            if d:
+                for i, key in enumerate(_K[1:]):
+                    n, v = _cf.CFDictionaryGetValue(d, key), ctypes.c_int64()
+                    if n and _cf.CFNumberGetValue(n, 4, ctypes.byref(v)):       # kCFNumberSInt64Type
+                        tot[i] += v.value
+                _cf.CFRelease(d)
+            _iokit.IOObjectRelease(entry)
+    finally:
+        _iokit.IOObjectRelease(it.value)
+    return tuple(tot)
+
+
+# ---- the SentinelOne agent: what it is doing, from its log --------------------------------------------------------
+class Sentinel:
+    """SentinelOne hides its processes' CPU and memory from everyone but root, and sentinelctl needs root - but its
+    log is readable. A `log stream` of its processes (~0.4% of a core) counts, over the last minute, its log events
+    (mostly code-signature checks of programs as they start) and the files it fingerprints ("Limited hash ... for
+    path"), and which folder those are in. It runs only while the panel is on screen. Absent agent: nothing at all."""
+    PRED = 'processImagePath CONTAINS[c] "sentinel"'
+    HASH = re.compile(r"Limited hash sha1 for path '([^']+)'")
+    WINDOW = 60.0
+
+    def __init__(self):
+        self.present = os.path.isdir("/Library/Sentinel")
+        self.proc, self.events = None, deque(maxlen=50000)   # (time, folder or None)
+
+    def running(self):
+        return bool(subprocess.run(["pgrep", "-x", "sentineld"], capture_output=True).stdout.strip())
+
+    def start(self):
+        if not self.present or (self.proc and self.proc.poll() is None):
+            return
+        try:
+            self.proc = subprocess.Popen(["/usr/bin/log", "stream", "--style", "compact", "--predicate", self.PRED],
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+        except OSError:
+            self.present = False
+            return
+        threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+        self.proc = None
+
+    def _read(self, proc):
+        for line in proc.stdout:
+            m = self.HASH.search(line)
+            self.events.append((time.time(), self.folder(m.group(1)) if m else None))
+
+    @staticmethod
+    def folder(path):
+        """Where a fingerprinted file lives, short: ~/.local/share/claude, Docker.app, /usr/libexec."""
+        parts = path.split("/")
+        if len(parts) > 3 and parts[1] == "Users":
+            return "~/" + "/".join(parts[3:6]) if len(parts) > 6 else "~/" + "/".join(parts[3:-1] or parts[3:])
+        app = next((p for p in parts if p.endswith(".app")), None)
+        return app or "/".join(parts[:3])
+
+    def stats(self):
+        """(events, files hashed, {folder: n}) in the last WINDOW s, or None while the stream has not run that long."""
+        now = time.time()
+        recent = [e for e in self.events if now - e[0] <= self.WINDOW]
+        folders = {}
+        for _, f in recent:
+            if f:
+                folders[f] = folders.get(f, 0) + 1
+        return len(recent), sum(folders.values()), folders
+
+
 def net_bytes():
     """{interface: (rx, tx)} bytes from the 64-bit counters (sysctl NET_RT_IFLIST2), en* only. if_msghdr2 is 32
     bytes, then if_data64: ibytes at +64, obytes at +72. getifaddrs' 32-bit counters wrap in seconds on 10GbE."""
@@ -328,6 +428,8 @@ class Machine:
         self.mem = None
         self.vols, self.vols_at = [], 0
         self.net_prev, self.net_at, self.net = None, 0, {}
+        self.disk_prev, self.disk_at, self.disk = disk_bytes(), time.time(), None   # (read, write) bytes/s
+        self.s1, self.s1_since = Sentinel(), None
         self.level = [NOMINAL] * 3
         self.streak = [0] * 3
         self.reason = ["", "", ""]
@@ -351,6 +453,10 @@ class Machine:
             self.saved_at = now
         if now - self.vols_at >= 30:
             self.vols, self.vols_at = volumes(), now
+        db = disk_bytes()
+        if db and self.disk_prev and now > self.disk_at:
+            self.disk = tuple(max(b - a, 0) / (now - self.disk_at) for a, b in zip(self.disk_prev, db))
+        self.disk_prev, self.disk_at = db, now
         nb = net_bytes()
         if self.net_prev is not None and now > self.net_at:
             dt = now - self.net_at
@@ -541,6 +647,10 @@ def balthasar_lines(m, width, pal, height=0):
            " " + bar([(used / tot, heat(0.9, ramp), "█"), (cache / tot, heat(0.3, ramp), "▒")], max(width - 3, 10)),
            f" {pal['grey']}pressure{OFF} {pr}   {pal['grey']}swap{OFF} {gb(mem.get('swap', 0)) if mem.get('swap') else '0'}"
            f"   {pal['grey']}compressed{OFF} {gb(mem.get('compressed', 0))}"]
+    if m.disk:
+        r, w = m.disk
+        out.append(f" {pal['grey']}disk{OFF}  {heat(min(r / 2e9, 1), ramp)}↓ {rate(r):>9}{OFF}  "
+                   f"{heat(min(w / 2e9, 1), ramp)}↑ {rate(w):>9}{OFF}   {pal['grey']}all disks, read / write{OFF}")
     nw = max(width - 33, 6)
     for name, f, t in m.vols:          # every volume shows its own warning; only watched() ones move the verdict
         frac = 1 - f / t
@@ -590,14 +700,36 @@ def casper_lines(m, who, width, pal, rows):
         out.append(f" {pal['grey']}{'':>4} no Claude job is using the machine{OFF}")
     out.append(f" {pal['grey']}{'·':>4} {who['claude']['cpu'] / 100:5.1f} {gb(who['claude']['rss']):>6}  "
                f"{who['nsess']} Claude sessions themselves{OFF}")
-    room = max(rows - len(out) - 1, 0)
+    room = max(rows - len(out) - 1 - m.s1.present, 0)   # the SentinelOne row and the rest row stay
     big = [a for a in who["apps"] if a["cpu"] >= 10 or a["rss"] >= 2 * GiB]
     rest_apps = [a for a in who["apps"] if a not in big]
     for a in (big + rest_apps)[:room]:                   # the heavy ones, then the next ones while rows are free
         label = a["name"] + (f" ({a['n']} procs)" if a["n"] > 1 else "")
         out.append(row("·", a["cpu"], a["rss"], label))
-    out.append(f" {pal['grey']}{'·':>4} {rest:5.1f} {'':>6}  macOS and everything else{OFF}")
+    s1 = sentinel_line(m, tw + 20, pal)
+    if s1:
+        out.append(s1)
+    out.append(f" {pal['grey']}{'·':>4} {rest:5.1f} {'':>6}  macOS{', SentinelOne' if m.s1.present else ''} and "
+               f"everything else{OFF}")
     return out
+
+
+def sentinel_line(m, width, pal):
+    """What the SentinelOne agent did in the last minute, from its log: checks (log events, mostly code-signature
+    checks of starting programs), files fingerprinted, and the folder most of those were in. Its CPU is hidden."""
+    s1 = m.s1
+    if not s1.present:
+        return ""
+    head = f" {pal['grey']}{'S1':>4} {'?':>5} {'':>6}{OFF}  "
+    if not s1.proc or not m.s1_since or time.time() - m.s1_since < Sentinel.WINDOW:
+        what = "SentinelOne: listening to its log…" if s1.running() else "SentinelOne is not running"
+        return head + f"{pal['grey']}{dashlib.cut(what, width)}{OFF}"
+    ev, files, folders = s1.stats()
+    ramp = pal["ramp"]
+    word = "scanning" if files >= 300 else "checking" if ev >= 30 else "idle"
+    top = max(folders.items(), key=lambda kv: kv[1])[0] if folders else ""
+    text = f"SentinelOne {word}: {ev} checks, {files} files/min" + (f" · {top}" if top else "")
+    return head + heat(min(ev / 3000, 1), ramp) + dashlib.cut(text, width) + OFF
 
 
 def boxed(title, level, lines, width, pal, right=""):
@@ -680,7 +812,7 @@ def render(m, mac, who):
         # The split depends on the pane's size only, never on what is listed, so no frame moves when a process
         # comes or goes: the upper boxes take about half the rows (room kept for BALTHASAR's two network lines),
         # CASPER the rest. Spare rows in the boxes go to their charts.
-        bal_fixed = 3 + len(m.vols) + 2
+        bal_fixed = 4 + len(m.vols) + 2
         h = max(bal_fixed, base + 2, 7, min(int((rows - 1) * 0.5) - 2, base + 12))
         bal_lines = balthasar_lines(m, width - half - 3, pal, min(h, len(balthasar_lines(m, width - half - 3, pal)) + CHART_MAX))
         mel_lines = melchior_lines(m, mac, half - 2, pal, min(h - base + 1, CHART_MAX))
@@ -759,14 +891,19 @@ def main():
             except Exception:
                 pass
             if shown:
+                if not (m.s1.proc and m.s1.proc.poll() is None):
+                    m.s1.start()
+                    m.s1_since = time.time()
                 screen.show(dashlib.safe(render, m, mac, who))
             else:
+                m.s1.stop()                                   # its log stream runs only while someone looks
                 screen.invalidate()                           # redraw at once when someone looks again
             publish(m)
             dashlib._nap(TICK if shown else HIST_EVERY, wake)
     except KeyboardInterrupt:
         pass
     finally:
+        m.s1.stop()
         sys.stdout.write("\033[?25h\n")
 
 

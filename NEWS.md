@@ -1,5 +1,15 @@
 # tmux-dashboard news
 
+## 2026-11-29: disk throughput and the SentinelOne agent in MAGI
+
+- **BALTHASAR** shows disk read and write across all disks, from the IOBlockStorageDriver byte counters through IOKit
+  (ctypes, 0.2 ms a sample; a forked `ioreg` took 40 ms).
+- **CASPER** has a SentinelOne row: a `log stream` of the agent's processes, counted over the last minute - checks,
+  files fingerprinted ("Limited hash ... for path") and their folder; idle, checking, or scanning from 300 files a
+  minute. The agent hides its own CPU and memory and `sentinelctl` needs root, so its log is the one view without
+  privileges. The stream runs only while the panel is on screen. Seen on day one: most fingerprints were the Claude
+  Code binary itself, re-run by its tools.
+
 ## 2026-11-29: wake-cost gate
 
 - **`claude-wake-gate`** (UserPromptSubmit): the first prompt of a cold spell to a session that would cost at least

@@ -173,8 +173,8 @@ Three units, each with a verdict that answers "may I start another job?": 承認
 | Unit | Shows | Goes to CAUTION when |
 |---|---|---|
 | MELCHIOR·1 | busy cores of all, a strip per die (E and P cores), the last 5 min, GPU, die temperature, fan, power | ¾ of the cores are busy, load passes the core count, the die reaches 85°C or the fan 70% |
-| BALTHASAR·2 | memory used / cache / free, pressure, swap, every volume, the network while it moves | memory pressure, under 15% available, swapping, a watched volume under 5% or 100G, or all volumes together under 5% |
-| CASPER·3 | what makes the machine busy: jobs by Claude window, the Claude sessions themselves, other apps, the rest of macOS | an app uses more than 4 cores, or one job more than half the memory |
+| BALTHASAR·2 | memory used / cache / free, pressure, swap, disk read / write, every volume, the network while it moves | memory pressure, under 15% available, swapping, a watched volume under 5% or 100G, or all volumes together under 5% |
+| CASPER·3 | what makes the machine busy: jobs by Claude window, the Claude sessions themselves, other apps, the SentinelOne agent, the rest of macOS | an app uses more than 4 cores, or one job more than half the memory |
 
 - **The consensus in the status bar**, at the right end of every window: `MAGI 承認` while all three agree; the worst
   unit and why otherwise (`MAGI BAL 警告 memory pressure`); `◇ MAGI 不明` in blue when no verdict came for 3 minutes (no
@@ -188,6 +188,10 @@ Three units, each with a verdict that answers "may I start another job?": 承認
 - Every volume shows its own `◀` when low. Only `MAGI_WATCH_VOLUMES` (default `Data`) moves the verdict by itself, so a
   mirror disk that is always full does not hold BALTHASAR in CAUTION.
 - GPU, temperature, fan and power come from the sensors pane's macmon; there is no second macmon.
+- **SentinelOne**, where it is installed: its processes hide their CPU and memory from everyone but root, so CASPER
+  reads its log instead - checks in the last minute (mostly code-signature checks of programs as they start), files
+  it fingerprinted and the folder most were in, and "scanning" from 300 files a minute. The log stream runs only while
+  the panel is on screen (~0.4% of a core). Its CPU stays inside "macOS, SentinelOne and everything else".
 - Where the layout has no room it is a 1- or 3-line strip. It costs about as much as btop (~0.6% of one core).
 
 ### Local jobs pane
