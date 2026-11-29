@@ -6,6 +6,14 @@
 SLURM_HOST=
 SLURM_USER=
 
+# The dashboard's system pane: magi (the MAGI system panel: compute, memory and storage, and who is using the machine)
+# or btop. Takes effect for dashboards opened after the change (prefix g after closing it, or a new tmux session).
+DASH_SYSTEM=magi
+# MAGI panel: volumes whose own free space can turn BALTHASAR (memory and storage) to CAUTION, comma-separated names as
+# the panel shows them. Every volume still shows its own ◀ warning; the others move the verdict only through the total
+# free space of all volumes - a mirror or archive disk that is always nearly full does not hold the unit in CAUTION.
+MAGI_WATCH_VOLUMES=Data
+
 # Weather pane (Open-Meteo, no key). TZ=auto lets Open-Meteo pick the zone from the coordinates.
 WEATHER_LAT=40.7128
 WEATHER_LON=-74.0060

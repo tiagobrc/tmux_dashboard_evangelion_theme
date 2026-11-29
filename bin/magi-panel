@@ -1,0 +1,686 @@
+#!/usr/bin/env python3
+"""MAGI system panel: the machine's state for the tmux dashboard, in place of btop.
+
+Three verdicts, each answering "may I start another job?":
+
+    MELCHIOR-1  compute   busy cores of all, a heat strip of the E and P cores, 5-min history, GPU, die, fan, power
+    BALTHASAR-2 memory    used / cache / free, pressure, swap, every real volume, the network while it moves
+    CASPER-3    who       what makes the machine busy, by Claude window, then other apps, then the rest of macOS
+
+承認 NOMINAL / 警告 CAUTION / 否決 CRITICAL. A saturated CPU running a job is the machine working, not an alarm: load
+is drawn in the theme's own colours, and only a verdict turns yellow or red. A verdict rises after 3 bad samples and
+falls after 15 good ones, so it does not flap. The verdicts go to ~/.claude/dash/shared/magi.json too.
+
+Sources, stdlib only: per-core ticks (host_processor_info), memory (host_statistics64), pressure and swap (sysctl),
+volumes (statvfs), the network (64-bit interface counters from sysctl NET_RT_IFLIST2), GPU/temperature/fan/power from
+the macmon sample sensors-panel publishes (no second macmon), and one shared `ps` scan every 10 s. While no client
+shows the window nothing is read.
+
+    magi-panel           run in a pane
+    magi-panel --once    print one frame (two samples, 1 s apart) and exit
+"""
+import ctypes, json, os, re, shutil, socket, struct, subprocess, sys, time
+from collections import deque
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import dashlib
+import claude_sessions as cs   # cs.setting(): ~/.config/tmux-dashboard/config
+
+TICK = 2.0                     # s between samples
+HIST_EVERY = 5.0               # s between history points: 60 points = 5 min
+UP, DOWN = 3, 15               # samples before a verdict rises / falls
+
+
+def watched():
+    """Volumes whose own free space can raise BALTHASAR's verdict (MAGI_WATCH_VOLUMES, default Data: where macOS and
+    the home folder live). Every volume still shows its own ◀ warning; the others move the verdict only through the
+    total - a mirror or archive disk that is meant to be full does not keep the whole unit in CAUTION."""
+    return {v.strip() for v in str(cs.setting("MAGI_WATCH_VOLUMES", "Data")).split(",") if v.strip()}
+REGISTRY = Path.home() / ".claude" / "sessions"
+OFF, BOLD, DIM = "\033[0m", "\033[1m", "\033[2m"
+SPARK = "▁▂▃▄▅▆▇█"
+NOMINAL, CAUTION, CRITICAL = 0, 1, 2
+WORD = {NOMINAL: ("承認", "NOMINAL"), CAUTION: ("警告", "CAUTION"), CRITICAL: ("否決", "CRITICAL")}
+GiB = 2 ** 30
+
+
+# ---- colours ------------------------------------------------------------------------------------------------------
+def rgb(h):
+    h = (h or "").lstrip("#")
+    try:
+        return "\033[38;2;%d;%d;%dm" % (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+    except ValueError:
+        return ""
+
+
+def rgb_bg(h):
+    return rgb(h).replace("[38;", "[48;")
+
+
+def palette():
+    """The theme's colours: verdicts from its ATTN set, load in its own family (a busy core is never red)."""
+    t = dashlib._read_json(dashlib.THEME) or {}
+    acc = t.get("accent")
+    ramp = [DIM + "\033[37m", rgb(t.get("border") or acc) or "\033[33m", rgb(t.get("text") or acc) or "\033[33m",
+            BOLD + (rgb(t.get("active") or acc) or "\033[93m")]
+    return {"ramp": ramp, "head": BOLD + (rgb(acc) or "\033[33m"), "grey": "\033[37m",
+            "verdict": {NOMINAL: t.get("done") or "#3cffd0", CAUTION: t.get("warn") or "#ffd000",
+                        CRITICAL: t.get("alert") or "#ff2a2a"},
+            "bg": t.get("bg") or "#000000"}
+
+
+def heat(frac, ramp):
+    """Colour for a load fraction: dim when idle, then the theme's three oranges."""
+    return ramp[0] if frac < 0.05 else ramp[1] if frac < 0.35 else ramp[2] if frac < 0.75 else ramp[3]
+
+
+def tag(level, pal):
+    """A verdict as a solid tag: ` 承認 NOMINAL ` in reverse."""
+    k, w = WORD[level]
+    return f"{BOLD}{rgb_bg(pal['verdict'][level])}\033[38;2;0;0;0m {k} {w} {OFF}"
+
+
+# ---- sources ------------------------------------------------------------------------------------------------------
+_libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+_libc.mach_host_self.restype = ctypes.c_uint
+_HOST = _libc.mach_host_self()
+_TASK = ctypes.c_uint.in_dll(_libc, "mach_task_self_")
+
+
+def ticks():
+    """[(busy, total)] per logical CPU, cumulative (host_processor_info, PROCESSOR_CPU_LOAD_INFO)."""
+    n, info, cnt = ctypes.c_uint(), ctypes.POINTER(ctypes.c_int)(), ctypes.c_uint()
+    if _libc.host_processor_info(_HOST, 2, ctypes.byref(n), ctypes.byref(info), ctypes.byref(cnt)):
+        return []
+    try:
+        out = []
+        for i in range(n.value):
+            user, system, idle, nice = (info[i * 4 + k] & 0xFFFFFFFF for k in range(4))
+            out.append((user + system + nice, user + system + nice + idle))
+        return out
+    finally:
+        _libc.vm_deallocate(_TASK, ctypes.cast(info, ctypes.c_void_p), ctypes.c_size_t(cnt.value * 4))
+
+
+def core_kinds(n):
+    """'E'/'P' per logical CPU, from the device tree (cluster-type); E cores sit at 0-3 and 16-19 on an M3 Ultra,
+    so the order cannot be guessed. All 'P' when unknown."""
+    try:
+        out = subprocess.run(["ioreg", "-l", "-p", "IODeviceTree"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return "P" * n
+    kinds, cur_t, cur_id = {}, None, None
+    for line in out.splitlines():
+        if re.search(r"\+-o cpu\d+@", line):
+            if cur_id is not None and cur_t:
+                kinds[cur_id] = cur_t
+            cur_t = cur_id = None
+        elif '"cluster-type"' in line:
+            m = re.search(r'<"([EP])">', line)
+            cur_t = m.group(1) if m else None
+        elif '"logical-cpu-id"' in line:
+            m = re.search(r"= (\d+)", line)
+            cur_id = int(m.group(1)) if m else None
+    if cur_id is not None and cur_t:
+        kinds[cur_id] = cur_t
+    return "".join(kinds.get(i, "P") for i in range(n))
+
+
+def sysctl_raw(name, size=64):
+    buf, sz = ctypes.create_string_buffer(size), ctypes.c_size_t(size)
+    if _libc.sysctlbyname(name.encode(), buf, ctypes.byref(sz), None, ctypes.c_size_t(0)):
+        return None
+    return buf.raw[:sz.value]
+
+
+def sysctl_int(name):
+    raw = sysctl_raw(name, 8)
+    if not raw:
+        return None
+    return struct.unpack("<q" if len(raw) == 8 else "<i", raw[:8] if len(raw) == 8 else raw[:4])[0]
+
+
+class _VM(ctypes.Structure):
+    _fields_ = ([(n, ctypes.c_uint) for n in ("free", "active", "inactive", "wire")]
+                + [(n, ctypes.c_uint64) for n in ("zero_fill", "reactivations", "pageins", "pageouts", "faults", "cow",
+                                                  "lookups", "hits", "purges")]
+                + [("purgeable", ctypes.c_uint), ("speculative", ctypes.c_uint)]
+                + [(n, ctypes.c_uint64) for n in ("decompressions", "compressions", "swapins", "swapouts")]
+                + [(n, ctypes.c_uint) for n in ("compressor", "throttled", "external", "internal")]
+                + [("uncompressed", ctypes.c_uint64)])
+
+
+PAGE = os.sysconf("SC_PAGE_SIZE")
+MEMSIZE = sysctl_int("hw.memsize") or 0
+
+
+def memory():
+    """{total, app, wired, compressed, cache, free, avail} in bytes, as Activity Monitor counts them, plus pressure
+    (1 normal, 2 warn, 4 critical), swap used and swapouts so far."""
+    vm, cnt = _VM(), ctypes.c_uint(ctypes.sizeof(_VM) // 4)
+    if _libc.host_statistics64(_HOST, 4, ctypes.byref(vm), ctypes.byref(cnt)):
+        return None
+    app = max(vm.internal - vm.purgeable, 0) * PAGE
+    wired, comp = vm.wire * PAGE, vm.compressor * PAGE
+    cache = (vm.external + vm.purgeable) * PAGE
+    used = app + wired + comp
+    swap = sysctl_raw("vm.swapusage", 32)
+    swap_used = struct.unpack_from("<QQQ", swap)[2] if swap and len(swap) >= 24 else 0
+    return {"total": MEMSIZE, "app": app, "wired": wired, "compressed": comp, "used": used, "cache": cache,
+            "free": max(MEMSIZE - used - cache, 0), "avail": max(MEMSIZE - used, 0),
+            "pressure": sysctl_int("kern.memorystatus_vm_pressure_level") or 1,
+            "swap": swap_used, "swapouts": vm.swapouts}
+
+
+def volumes():
+    """[(name, free, total)] for the data volume and each real volume under /Volumes (no Recovery, no symlinks)."""
+    out = []
+    for name, path in [("Data", "/System/Volumes/Data")] + [
+            (v, f"/Volumes/{v}") for v in sorted(os.listdir("/Volumes")) if v != "Recovery"]:
+        try:
+            if path != "/System/Volumes/Data" and (os.path.islink(path) or not os.path.ismount(path)):
+                continue
+            st = os.statvfs(path)
+        except OSError:
+            continue
+        total = st.f_blocks * st.f_frsize
+        if total >= 1 * GiB:
+            out.append((name, st.f_bavail * st.f_frsize, total))
+    return out
+
+
+def net_bytes():
+    """{interface: (rx, tx)} bytes from the 64-bit counters (sysctl NET_RT_IFLIST2), en* only. if_msghdr2 is 32
+    bytes, then if_data64: ibytes at +64, obytes at +72. getifaddrs' 32-bit counters wrap in seconds on 10GbE."""
+    mib = (ctypes.c_int * 6)(4, 17, 0, 0, 6, 0)   # CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0
+    size = ctypes.c_size_t()
+    if _libc.sysctl(mib, 6, None, ctypes.byref(size), None, 0):
+        return {}
+    buf = ctypes.create_string_buffer(size.value)
+    if _libc.sysctl(mib, 6, buf, ctypes.byref(size), None, 0):
+        return {}
+    raw, off, out = buf.raw[:size.value], 0, {}
+    while off + 4 <= len(raw):
+        msglen, _, mtype = struct.unpack_from("<HBB", raw, off)
+        if msglen == 0:
+            break
+        if mtype == 0x12 and off + 112 <= len(raw):          # RTM_IFINFO2
+            index = struct.unpack_from("<H", raw, off + 12)[0]
+            try:
+                name = socket.if_indextoname(index)
+            except OSError:
+                name = ""
+            if name.startswith("en"):
+                out[name] = struct.unpack_from("<QQ", raw, off + 32 + 64)
+        off += msglen
+    return out
+
+
+def app_name(cmd):
+    """'Google Chrome' for anything inside Google Chrome.app, else the program's file name."""
+    m = re.search(r"/([^/]+)\.app/", cmd)
+    if m:
+        return m.group(1)
+    return os.path.basename(cmd.split()[0]) if cmd else "?"
+
+
+def short(cmd, n=6):
+    """A job's label: program and its first arguments, paths shortened to their last part."""
+    words = cmd.split()
+    if not words:
+        return "?"
+    prog = os.path.basename(words[0])
+    if prog.startswith("python") or prog in ("Rscript", "bash", "sh", "zsh", "perl", "node"):
+        words = words[1:] or words
+        prog = os.path.basename(words[0])
+    rest = [os.path.basename(w.rstrip("/")) or w if "/" in w else w for w in words[1:n]]
+    return " ".join([prog] + rest)
+
+
+def scan():
+    """One `ps` of this user's processes, shared by every dashboard: Claude jobs by window, other apps by name.
+    Root daemons are not listed; the panel shows them as the rest of macOS (busy cores minus what is listed)."""
+    out = subprocess.run(["ps", "-U", str(os.getuid()), "-xo", "pid=,ppid=,pcpu=,rss=,command="],
+                         capture_output=True, text=True, timeout=10).stdout
+    procs = {}
+    for line in out.splitlines():
+        f = line.split(None, 4)
+        if len(f) == 5:
+            try:
+                procs[int(f[0])] = (int(f[1]), float(f[2]), int(f[3]) * 1024, f[4])
+            except ValueError:
+                pass
+    sess = {}
+    for f in REGISTRY.glob("*.json"):
+        d = dashlib._read_json(f)
+        if isinstance(d, dict) and isinstance(d.get("pid"), int) and d["pid"] in procs:
+            sess[d["pid"]] = d
+    panes = {}
+    try:
+        lp = subprocess.run(["tmux", "list-panes", "-a", "-F", "#{pane_id}\t#{window_index}\t#{pane_title}"],
+                            capture_output=True, text=True, timeout=3).stdout
+        panes = {p[0]: p[1:] for p in (l.split("\t") for l in lp.splitlines()) if len(p) == 3}
+    except (OSError, subprocess.SubprocessError):
+        pass
+    me = os.getpid()
+    jobs, apps, claude = {}, {}, [0.0, 0]
+    for pid, (ppid, cpu, rss, cmd) in procs.items():
+        if pid == me:
+            continue
+        if pid in sess:
+            claude[0] += cpu
+            claude[1] += rss
+            continue
+        cur, seen, owner, top = ppid, set(), None, pid       # top: the ancestor right under the session
+        while cur in procs and cur not in seen:
+            if cur in sess:
+                owner = cur
+                break
+            seen.add(cur)
+            top, cur = cur, procs[cur][0]
+        if owner:
+            j = jobs.setdefault((owner, top), {"owner": owner, "cpu": 0.0, "rss": 0, "label": short(procs[top][3])})
+            j["cpu"] += cpu
+            j["rss"] += rss
+        else:
+            a = apps.setdefault(app_name(cmd), [0.0, 0, 0])
+            a[0] += cpu
+            a[1] += rss
+            a[2] += 1
+    rows = []
+    for j in jobs.values():
+        d = sess[j["owner"]]
+        pane = panes.get((d.get("tmux") or "").rpartition(".")[2])
+        title = re.sub(r"^[^\w(]\s+", "", pane[1]).strip() if pane else d.get("name") or ""
+        rows.append({"win": pane[0] if pane else "-", "cpu": j["cpu"], "rss": j["rss"], "label": j["label"],
+                     "title": title})
+    lj = dashlib.latest("localjobs", 30)                  # local-jobs-panel's scan: better labels, same ownership
+    if isinstance(lj, dict) and isinstance(lj.get("jobs"), list):
+        names = {s[0]: s[1:] for s in lj.get("sess") or [] if isinstance(s, list) and len(s) >= 3}
+        rows = [{"win": names.get(j.get("owner"), ["-"])[0], "cpu": j.get("cpu", 0.0), "rss": j.get("rss", 0) * 2 ** 20,
+                 "label": j.get("label") or "?", "title": names.get(j.get("owner"), ["", ""])[1]} for j in lj["jobs"]]
+    rows.sort(key=lambda r: -r["cpu"])
+    others = sorted(({"name": k, "cpu": v[0], "rss": v[1], "n": v[2]} for k, v in apps.items()),
+                    key=lambda r: -(r["cpu"] + r["rss"] / GiB / 8))
+    return {"jobs": [r for r in rows if r["cpu"] >= 1 or r["rss"] >= GiB][:12], "apps": others[:8],
+            "claude": {"cpu": claude[0], "rss": claude[1], "n": len(sess)},
+            "listed_cpu": sum(p[1] for p in procs.values()), "nsess": len(sess),
+            "working": len({r["win"] for r in rows if r["cpu"] >= 5})}
+
+
+# ---- state --------------------------------------------------------------------------------------------------------
+class Machine:
+    def __init__(self):
+        self.prev = ticks()
+        self.kinds = core_kinds(len(self.prev))
+        self.cores = [0.0] * len(self.prev)
+        self.hist = deque(maxlen=60)
+        self.hist_at = time.time()          # the first sample's delta spans almost no time: kept out of the history
+        self.mem = None
+        self.vols, self.vols_at = [], 0
+        self.net_prev, self.net_at, self.net = None, 0, {}
+        self.level = [NOMINAL] * 3
+        self.streak = [0] * 3
+        self.reason = ["", "", ""]
+
+    def sample(self):
+        now = time.time()
+        cur = ticks()
+        if cur and len(cur) == len(self.prev):
+            self.cores = [(b1 - b0) / (t1 - t0) if t1 > t0 else 0.0
+                          for (b0, t0), (b1, t1) in zip(self.prev, cur)]
+            self.prev = cur
+        busy = sum(self.cores)
+        if now - self.hist_at >= HIST_EVERY:
+            self.hist.append(busy)
+            self.hist_at = now
+        self.mem = memory()
+        if now - self.vols_at >= 30:
+            self.vols, self.vols_at = volumes(), now
+        nb = net_bytes()
+        if self.net_prev is not None and now > self.net_at:
+            dt = now - self.net_at
+            self.net = {k: ((v[0] - self.net_prev[k][0]) / dt, (v[1] - self.net_prev[k][1]) / dt)
+                        for k, v in nb.items() if k in self.net_prev and v[0] >= self.net_prev[k][0]}
+        self.net_prev, self.net_at = nb, now
+
+    def judge(self, mac, who):
+        """Raw verdicts with their reasons, then the hysteresis."""
+        n = len(self.cores) or 1
+        busy = sum(self.cores)
+        load1 = os.getloadavg()[0]
+        raw = []
+        # MELCHIOR: compute and heat
+        lv, why = NOMINAL, ""
+        die = (mac or {}).get("temp", {}).get("cpu_temp_avg")
+        fans = (mac or {}).get("fans") or []
+        fan = max((f["rpm"] / f["max_rpm"] for f in fans if f.get("max_rpm")), default=None)
+        if busy >= 0.75 * n:
+            lv, why = CAUTION, f"{busy:.0f} of {n} cores busy"
+        if load1 > n:
+            lv, why = max(lv, CAUTION), f"load {load1:.0f} > {n} cores"
+        if die and die >= 85:
+            lv, why = max(lv, CAUTION), f"die {die:.0f}°C"
+        if fan is not None and fan >= 0.70:
+            lv, why = max(lv, CAUTION), f"fan {fan:.0%}"
+        if load1 > 2 * n or (die and die >= 100) or (fan is not None and fan >= 0.95):
+            lv, why = CRITICAL, why or f"load {load1:.0f}"
+        raw.append((lv, why))
+        # BALTHASAR: memory and storage
+        lv, why, m = NOMINAL, "", self.mem or {}
+        avail = m.get("avail", 1) / (m.get("total") or 1)
+        if m.get("pressure", 1) >= 2 or avail < 0.15 or m.get("swap", 0) > 8 * GiB:
+            lv, why = CAUTION, "memory " + ("pressure" if m.get("pressure", 1) >= 2 else "low" if avail < 0.15 else "swapping")
+        if m.get("pressure", 1) >= 4 or avail < 0.05:
+            lv, why = CRITICAL, "memory " + ("pressure critical" if m.get("pressure", 1) >= 4 else "nearly full")
+        watch = watched()
+        for name, free, total in self.vols:
+            if name not in watch:
+                continue
+            if free < 0.02 * total or free < 25 * GiB:
+                lv, why = CRITICAL, f"{name} {free / GiB:.0f}G free"
+            elif (free < 0.05 * total or free < 100 * GiB) and lv < CRITICAL:
+                lv, why = max(lv, CAUTION), f"{name} {free / total:.0%} free"
+        free_all, total_all = sum(v[1] for v in self.vols), sum(v[2] for v in self.vols) or 1
+        if free_all < 0.05 * total_all and lv < CRITICAL:          # all storage together running out
+            lv, why = max(lv, CAUTION), f"storage {free_all / total_all:.0%} free in all"
+        raw.append((lv, why))
+        # CASPER: who
+        lv, why = NOMINAL, ""
+        if who:
+            for a in who["apps"]:
+                if a["cpu"] >= 400:
+                    lv, why = CAUTION, f"{a['name']} {a['cpu'] / 100:.1f} cores"
+                    break
+            for j in who["jobs"] + who["apps"]:
+                share = j["rss"] / (MEMSIZE or 1)
+                if share >= 0.8:
+                    lv, why = CRITICAL, f"{j.get('label') or j.get('name')} {share:.0%} of memory"
+                elif share >= 0.5 and lv < CRITICAL:
+                    lv, why = CAUTION, f"{j.get('label') or j.get('name')} {share:.0%} of memory"
+        raw.append((lv, why))
+        for i, (lv, why) in enumerate(raw):
+            if lv > self.level[i]:
+                self.streak[i] = self.streak[i] + 1 if self.streak[i] > 0 else 1
+                if self.streak[i] >= UP:
+                    self.level[i], self.streak[i] = lv, 0
+            elif lv < self.level[i]:
+                self.streak[i] = self.streak[i] - 1 if self.streak[i] < 0 else -1
+                if -self.streak[i] >= DOWN:
+                    self.level[i], self.streak[i] = lv, 0
+            else:
+                self.streak[i] = 0
+            if lv == self.level[i] or not self.reason[i]:
+                self.reason[i] = why
+
+
+# ---- drawing ------------------------------------------------------------------------------------------------------
+def gb(b):
+    g = b / GiB
+    return f"{g / 1024:.1f}T" if g >= 1000 else f"{g:.0f}G" if g >= 10 else f"{g:.1f}G"
+
+
+def rate(bps):
+    for unit, k in (("GB/s", 1e9), ("MB/s", 1e6), ("kB/s", 1e3)):
+        if bps >= k:
+            return f"{bps / k:.0f} {unit}" if bps / k >= 10 else f"{bps / k:.1f} {unit}"
+    return f"{bps:.0f} B/s"
+
+
+def strip(cores, kinds, which, ramp):
+    return "".join(f"{heat(c, ramp)}{SPARK[min(7, int(c * 8))] if c >= 0.02 else '·'}"
+                   for c, k in zip(cores, kinds) if k == which) + OFF
+
+
+def dies(kinds):
+    """[(first, last)] index ranges of each die: the E/P pattern repeats once per die (EEEE + 12 P on an M3 Ultra)."""
+    n = len(kinds)
+    half = n // 2
+    if n >= 16 and n % 2 == 0 and kinds[:half] == kinds[half:]:
+        return [(0, half), (half, n)]
+    return [(0, n)]
+
+
+def chart(vals, top, width, height, ramp):
+    """`height` rows of bars, newest on the right."""
+    vals = list(vals)[-width:]
+    rows = []
+    for r in range(height - 1, -1, -1):
+        line = []
+        for v in vals:
+            f = max(min(v / top, 1.0), 0.0) * height - r      # how much of this row the bar fills
+            line.append(f"{heat(v / top, ramp)}{SPARK[min(7, int(f * 8))] if f > 0 else ' '}")
+        rows.append("".join(line) + OFF)
+    return rows
+
+
+def spark(vals, top, width, ramp):
+    vals = list(vals)[-width:]
+    return "".join(f"{heat(v / top, ramp)}{SPARK[min(7, int(v / top * 8))]}" for v in vals) + OFF if vals else ""
+
+
+def bar(parts, width):
+    """A bar of (fraction, colour, glyph) parts, the rest dim ░."""
+    out, used = [], 0
+    for frac, colour, glyph in parts:
+        n = min(width - used, round(frac * width))
+        out.append(f"{colour}{glyph * n}")
+        used += n
+    return "".join(out) + f"{DIM}{'░' * (width - used)}{OFF}"
+
+
+def rule(left, right, width, pal):
+    """`━ LEFT ━━━━━ RIGHT` across `width` cells."""
+    fill = max(width - dashlib.cells(left) - dashlib.cells(right) - 4, 1)
+    return f"{pal['head']}━ {left} {pal['head']}{'━' * fill}{OFF} {right}"
+
+
+def melchior_lines(m, mac, width, pal, height=1):
+    ramp, n = pal["ramp"], len(m.cores)
+    busy = sum(m.cores)
+    la = os.getloadavg()
+    gpu = (mac or {}).get("gpu_usage")
+    gpu_frac = gpu[1] if isinstance(gpu, list) and len(gpu) > 1 else None
+    die = (mac or {}).get("temp", {}).get("cpu_temp_avg")
+    fans = (mac or {}).get("fans") or []
+    fan = max((f["rpm"] / f["max_rpm"] for f in fans if f.get("max_rpm")), default=None)
+    watts = (mac or {}).get("sys_power")
+    l1 = (f" {BOLD}{heat(busy / n, ramp)}{busy:4.1f}{OFF}{BOLD} / {n} cores busy{OFF}   "
+          f"{pal['grey']}load {la[0]:.1f} {la[1]:.1f} {la[2]:.1f}{OFF}")
+    cores = []
+    ds = dies(m.kinds)
+    for i, (a, b) in enumerate(ds):
+        name = f"die {i + 1} " if len(ds) > 1 else ""
+        cores.append(f" {pal['grey']}{name}E{OFF} {strip(m.cores[a:b], m.kinds[a:b], 'E', ramp)}"
+                     f"  {pal['grey']}P{OFF} {strip(m.cores[a:b], m.kinds[a:b], 'P', ramp)}")
+    top = max(n * 0.5, max(m.hist, default=1), 1)
+    hist = chart(m.hist, top, max(width - 8, 8), height, ramp) if height > 1 else [spark(m.hist, top, max(width - 8, 8), ramp)]
+    hist = [f" {pal['grey']}{'5 min' if i == len(hist) - 1 else '':<6}{OFF}{h}" for i, h in enumerate(hist)]
+    bits = []
+    if gpu_frac is not None:
+        bits.append(f"GPU {bar([(gpu_frac, heat(gpu_frac, ramp), '█')], 10)} {gpu_frac:4.0%}")
+    if die:
+        bits.append(f"{die:.0f}°C")
+    if fan is not None:
+        bits.append(f"fan {fan:.0%}")
+    if isinstance(watts, (int, float)) and 0 <= watts < 1000:
+        bits.append(f"{watts:.0f} W")
+    l4 = " " + "   ".join(bits) if bits else f" {pal['grey']}GPU, temperature and power: sensors pane not running{OFF}"
+    return [l1] + cores + [l4] + hist
+
+
+def balthasar_lines(m, width, pal):
+    ramp, mem = pal["ramp"], m.mem or {}
+    tot = mem.get("total") or 1
+    used, cache, free = mem.get("used", 0), mem.get("cache", 0), mem.get("free", 0)
+    pr = {1: "normal", 2: "WARN", 4: "CRITICAL"}.get(mem.get("pressure", 1), "?")
+    out = [f" {BOLD}MEM{OFF} {gb(used)} used · {gb(cache)} cache · {gb(free)} free of {gb(tot)}",
+           " " + bar([(used / tot, heat(0.9, ramp), "█"), (cache / tot, heat(0.3, ramp), "▒")], max(width - 3, 10)),
+           f" {pal['grey']}pressure{OFF} {pr}   {pal['grey']}swap{OFF} {gb(mem.get('swap', 0)) if mem.get('swap') else '0'}"
+           f"   {pal['grey']}compressed{OFF} {gb(mem.get('compressed', 0))}"]
+    nw = max(width - 33, 6)
+    for name, f, t in m.vols:          # every volume shows its own warning; only watched() ones move the verdict
+        frac = 1 - f / t
+        warn = f < 0.05 * t or f < 100 * GiB
+        mark = f"  {rgb(pal['verdict'][CAUTION])}◀ {f / t:.0%}{OFF}" if warn else ""
+        out.append(f" {dashlib.cut(name, 9):<9} {bar([(frac, heat(frac, ramp), '█')], nw)} {gb(f):>5} free{mark}")
+    moving = {k: v for k, v in m.net.items() if v[0] + v[1] >= 1e6}
+    for k, (rx, tx) in sorted(moving.items(), key=lambda kv: -(kv[1][0] + kv[1][1]))[:2]:
+        out.append(f" {pal['grey']}net {k}{OFF}  ↓ {rate(rx)}  ↑ {rate(tx)}")
+    return out
+
+
+def casper_lines(m, who, width, pal, rows):
+    ramp, n = pal["ramp"], len(m.cores) or 1
+    if not who:
+        return [f" {pal['grey']}scanning…{OFF}"]
+    busy = sum(m.cores)
+    listed = who["listed_cpu"] / 100
+    rest = max(busy - listed, 0)
+    wide = width >= 90
+    tw = min(max(width - (66 if wide else 34), 10), 48)   # the bar stays next to its label on a wide pane
+    head = f" {pal['grey']}{'win':>4} {'cores':>5} {'mem':>6}  {'what':<{tw}}" + ("   session" if wide else "") + OFF
+    out = [head]
+
+    def row(win, cpu, rss, label, title=""):
+        c = cpu / 100
+        b = f"{heat(c / 8, ramp)}{'█' * min(int(c), 12)}{'▌' if c - int(c) >= 0.5 else ''}{OFF}"
+        line = f" {win:>4} {c:5.1f} {gb(rss) if rss else '':>6}  {dashlib.cut(label, tw):<{tw}} {b}"
+        if wide and title:
+            line += " " * max(13 - min(int(c), 12) - (c - int(c) >= 0.5), 1) + f"{pal['grey']}{title}{OFF}"
+        return line
+
+    jobs = who["jobs"]
+    for j in jobs[:max(rows // 2, 2)]:
+        out.append(row(j["win"], j["cpu"], j["rss"], j["label"], j["title"]))
+    if not jobs:
+        out.append(f" {pal['grey']}{'':>4} no job from a Claude session is using the machine{OFF}")
+    out.append(f" {pal['grey']}{'·':>4} {who['claude']['cpu'] / 100:5.1f} {gb(who['claude']['rss']):>6}  "
+               f"{who['nsess']} Claude sessions themselves{OFF}")
+    room = max(rows - len(out) - 1, 0)
+    for a in [a for a in who["apps"] if a["cpu"] >= 10 or a["rss"] >= 2 * GiB][:room]:
+        label = a["name"] + (f" ({a['n']} procs)" if a["n"] > 1 else "")
+        out.append(row("·", a["cpu"], a["rss"], label))
+    out.append(f" {pal['grey']}{'·':>4} {rest:5.1f} {'':>6}  macOS and everything else{OFF}")
+    return out
+
+
+def boxed(title, level, lines, width, pal, right=""):
+    """A heavy frame: ┏ TITLE ━━ right ━ 承認 NOMINAL ┓, the lines, ┗━━┛."""
+    t = tag(level, pal)
+    inner = width - 2
+    top_fill = max(inner - 2 - dashlib.cells(title) - dashlib.cells(t) - (dashlib.cells(right) + 1 if right else 0), 1)
+    h = pal["head"]
+    out = [f"{h}┏ {title} {'━' * top_fill}{OFF}" + (f" {pal['grey']}{right}{OFF}" if right else "") + f"{t}{h}┓{OFF}"]
+    for l in lines:
+        body = dashlib.fit(l, inner)
+        out.append(f"{h}┃{OFF}{body}{' ' * max(inner - dashlib.cells(body), 0)}{h}┃{OFF}")
+    out.append(f"{h}┗{'━' * inner}┛{OFF}")
+    return out
+
+
+def side_by_side(a, b, gap=1):
+    wa = max((dashlib.cells(l) for l in a), default=0)
+    out = []
+    for i in range(max(len(a), len(b))):
+        la = a[i] if i < len(a) else ""
+        out.append(la + " " * (wa - dashlib.cells(la) + gap) + (b[i] if i < len(b) else ""))
+    return out
+
+
+def summary(m, pal, width, extra=""):
+    lv = m.level
+    count = {v: sum(1 for x in lv if x == v) for v in (NOMINAL, CAUTION, CRITICAL)}
+    parts = [f"{rgb(pal['verdict'][v])}{WORD[v][0]} {count[v]}{OFF}" for v in (NOMINAL, CAUTION, CRITICAL)]
+    left = f"{BOLD}MAGI{OFF} " + f"{pal['grey']} · {OFF}".join(parts)
+    return rule(left, f"{pal['grey']}{extra}{OFF}", width, pal)
+
+
+def render(m, mac, who):
+    cols, rows = shutil.get_terminal_size()
+    width = cols - 1
+    pal = palette()
+    m.judge(mac, who)
+    names = ("MELCHIOR·1", "BALTHASAR·2", "CASPER·3")
+    up = time.time() - (struct.unpack_from("<q", sysctl_raw("kern.boottime", 16) or b"\0" * 8)[0] or time.time())
+    host = socket.gethostname().split(".")[0]
+    if rows <= 3:                                           # a strip: compact and narrow layouts
+        n = len(m.cores) or 1
+        busy = sum(m.cores)
+        mem = m.mem or {}
+        job = (who or {}).get("jobs") or []
+        top = f"w{job[0]['win']} {job[0]['label'].split()[0]} {job[0]['cpu'] / 100:.1f}c" if job else "no Claude job"
+        tags = "·".join(f"{rgb(pal['verdict'][lv])}{WORD[lv][0]}{OFF}" for lv in m.level)
+        one = (f" {BOLD}MAGI{OFF} {tags}  {BOLD}{busy:.1f}/{n}{OFF} cores  {strip(m.cores, m.kinds, 'P', pal['ramp'])}"
+               f"  mem {mem.get('used', 0) / (mem.get('total') or 1):.0%}  {top}")
+        if rows < 3:
+            lines = [one]
+        else:
+            lines = [f" {rgb(pal['verdict'][m.level[i]])}{BOLD}{names[i][:3]}{OFF} {s}"
+                     for i, s in enumerate((
+                         f"{busy:.1f}/{n} {strip(m.cores, m.kinds, 'E', pal['ramp'])} {strip(m.cores, m.kinds, 'P', pal['ramp'])}",
+                         f"mem {gb(mem.get('used', 0))}/{gb(mem.get('total', 0))} · " + (m.reason[1] or "storage ok"),
+                         " · ".join(f"w{j['win']} {j['label'].split()[0]} {j['cpu'] / 100:.1f}c" for j in job[:3]) or "no Claude job"))]
+    elif cols >= 100 and rows >= 18:                        # tall: two boxes side by side, CASPER below
+        half = (width - 1) // 2
+        bal_lines = balthasar_lines(m, width - half - 3, pal)
+        base = len(melchior_lines(m, mac, half - 2, pal, 1))
+        h = max(len(bal_lines), base + 2, 7)
+        mel_lines = melchior_lines(m, mac, half - 2, pal, h - base + 1)
+        mel = boxed(names[0], m.level[0], mel_lines + [""] * (h - len(mel_lines)), half, pal)
+        bal = boxed(names[1], m.level[1], bal_lines + [""] * (h - len(bal_lines)), width - half - 1, pal)
+        top = [summary(m, pal, width, f"{host} · up {dashlib.dur(up)}")] + side_by_side(mel, bal)
+        crow = max(rows - len(top) - 2, 3)
+        working = f"{(who or {}).get('working', 0)} of {(who or {}).get('nsess', 0)} sessions working"
+        cas = boxed(names[2], m.level[2], casper_lines(m, who, width - 2, pal, crow)[:crow], width, pal, working)
+        lines = top + cas
+    else:                                                   # stacked, no frames
+        lines = [summary(m, pal, width, host)]
+        for i, body in enumerate((melchior_lines(m, mac, width, pal, 2 if rows >= 26 else 1), balthasar_lines(m, width, pal))):
+            lines.append(rule(f"{BOLD}{names[i]}{OFF}", tag(m.level[i], pal), width, pal))
+            lines += body
+        lines.append(rule(f"{BOLD}{names[2]}{OFF}", tag(m.level[2], pal), width, pal))
+        lines += casper_lines(m, who, width, pal, max(rows - len(lines), 3))
+    lines = [dashlib.fit(l, width) for l in lines[:max(rows, 1)]]
+    return "\033[H" + "".join(l + "\033[K\n" for l in lines).rstrip("\n") + "\033[J"
+
+
+def publish(m):
+    """The verdicts for the status bar (a MAGI consensus), only when they change."""
+    state = {"m": m.level[0], "b": m.level[1], "c": m.level[2], "reason": [r for r in m.reason]}
+    if state != getattr(publish, "last", None):
+        dashlib.publish("magi", state)
+        publish.last = state
+
+
+def main():
+    m = Machine()
+    if "--once" in sys.argv:
+        time.sleep(1)
+        m.sample()
+        print(render(m, dashlib.latest("macmon", 12), scan()))
+        return
+    screen = dashlib.Screen()
+    wake = dashlib.winch_fd()
+    sys.stdout.write("\033[?25l\033[2J")
+    try:
+        while True:
+            m.sample()
+            try:
+                who = dashlib.shared("magi-scan", 9, scan)
+            except Exception:
+                who = None
+            screen.show(dashlib.safe(render, m, dashlib.latest("macmon", 12), who))
+            publish(m)
+            if dashlib.wait(TICK, wake):                      # back from hidden: drop the delta that spans the gap
+                m.prev = ticks()
+                m.hist.clear()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        sys.stdout.write("\033[?25h\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -14,6 +14,8 @@
 #   StopFailure      -> failure     error (API error ended the turn)
 #   SessionStart / SessionEnd -> start / end   cleared
 #
+# It also stamps @work_at (the tab strip's order, see tmux-tabs) on a prompt, a permission prompt, the end of a turn
+# and an error - not on tool calls.
 # Runs on every tool call (PostToolUse), so: plain sh, no python, at most one tmux call per event, never a line of
 # output, always exit 0 - a failing hook would show an error in the session.
 [ -n "$CLAUDE_STATE_DEBUG" ] && echo "$(date +%T) $1 pane=$TMUX_PANE" >>"$CLAUDE_STATE_DEBUG" 2>/dev/null   # opt-in log
@@ -22,8 +24,10 @@ PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 P="$TMUX_PANE"
 now=$(date +%s)
 
-mark() {   # mark STATE: set it and its time in one tmux call (setting an option redraws the status lines)
-    tmux set -w -t "$P" @claude_state "$1" \; set -w -t "$P" @claude_state_at "$now" >/dev/null 2>&1
+mark() {   # mark STATE: set it, its time and the window's last work (@work_at, the tab order) in one tmux call, then
+           # let tmux-tabs reorder the tab strip in the background (setting an option redraws the status lines)
+    tmux set -w -t "$P" @claude_state "$1" \; set -w -t "$P" @claude_state_at "$now" \; \
+        set -w -t "$P" @work_at "$now" \; run-shell -b "$HOME/.local/bin/tmux-tabs" >/dev/null 2>&1
 }
 
 case "$1" in
@@ -43,9 +47,10 @@ case "$1" in
     stop)
         cat >/dev/null 2>&1
         # on screen right now (its window is the current one of an attached session): you saw it finish
-        tmux if -F -t "$P" '#{&&:#{window_active},#{session_attached}}' \
+        tmux set -w -t "$P" @work_at "$now" \; if -F -t "$P" '#{&&:#{window_active},#{session_attached}}' \
             "set -w -t $P @claude_state seen ; set -w -t $P @claude_state_at $now" \
-            "set -w -t $P @claude_state done ; set -w -t $P @claude_state_at $now" >/dev/null 2>&1 ;;
+            "set -w -t $P @claude_state done ; set -w -t $P @claude_state_at $now" \; \
+            run-shell -b "$HOME/.local/bin/tmux-tabs" >/dev/null 2>&1 ;;
     failure)
         cat >/dev/null 2>&1; mark error ;;
     start|end)

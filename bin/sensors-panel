@@ -140,6 +140,7 @@ try:
                     print(render(sample, hist, zones))
                     sys.exit(0)
                 screen.show(dashlib.safe(render, sample, hist, zones))
+                dashlib.publish("macmon", sample)     # magi-panel reads GPU, temperature, fan and power from here
                 if not dashlib.visible():
                     hidden = True
                     break

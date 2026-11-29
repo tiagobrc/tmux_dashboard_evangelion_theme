@@ -31,7 +31,7 @@ ITERM_PREFS = HOME / "Library" / "Preferences" / "com.googlecode.iterm2.plist"
 VSCODE_SETTINGS = HOME / "Library" / "Application Support" / "Code" / "User" / "settings.json"
 CODE = "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
 VARIANTS = {"magi": ("MAGI", "MAGI"), "eva01": ("EVA-01", "EVA-01"), "eva02": ("EVA-02", "EVA-02")}  # badge, VS Code label
-SLOGAN = "#{?#{==:#{pane_title},#{host}},#W,#{pane_title}}"
+SLOGAN = "#{?#{==:#{pane_title},#{host}},#W,#{s/^✳ //:pane_title}}"   # Claude's idle ✳ dropped: titles are short
 # Orange-only treatment of the dashboard (tmux borders + the widgets' default text), per variant. Without an entry the
 # variant keeps its plain look. border = every pane edge, active = the selected pane's edge (deeper orange),
 # text = default text colour inside dash windows, tint = background of the selected dash pane.
@@ -43,7 +43,7 @@ ATTN = {"magi": {"alert": "#ff2a2a", "done": "#3cffd0", "warn": "#ffd000"},
         "eva01": {"alert": "#ff2a2a", "done": "#ff9a3c", "warn": "#ffd000"},
         "eva02": {"alert": "#ffd000", "done": "#3cffd0", "warn": "#f99d52"},
         "default": {"alert": "red", "done": "green", "warn": "yellow"}}
-THEMED_TMUX_OPTIONS = ["status-right", "status-right-length", "status-style", "message-style", "mode-style", "pane-border-style", "pane-active-border-style",
+THEMED_TMUX_OPTIONS = ["@tab_fmt", "@tab_cur_fmt", "status-right", "status-right-length", "status-style", "message-style", "mode-style", "pane-border-style", "pane-active-border-style",
                        "status-left", "status-left-length", "window-status-format", "window-status-current-format",
                        "window-status-separator"]
 
@@ -101,7 +101,21 @@ def needs_you(a, sep_fg):
     return f"#[fg={sep_fg}]{body}"
 
 
-def pin_block(tab, tab_cur, left):
+# A tab's age (tmux-tabs, @work_at: your last prompt or Claude's last turn there), drawn live from %s: bright under
+# 15 min, then 1 h, 1 day, older. Neutral greys, so the accent stays the current tab's alone.
+AGE = ("#{?#{e|<:#{e|-:%s,#{@work_at}},900},#[fg=#f2f2f2,bold],#{?#{e|<:#{e|-:%s,#{@work_at}},3600},#[fg=#c4c4c4,nobold],"
+       "#{?#{e|<:#{e|-:%s,#{@work_at}},86400},#[fg=#8c8c8c,nobold],#[fg=#5c5c5c,nobold]}}}")
+
+
+def aged_title(slogan):
+    """The tab title, shorter the older the tab: 18 cells under an hour, 12 under a day, 8 beyond - so more tabs fit
+    (tmux-tabs counts with the same widths)."""
+    age = "#{e|-:%s,#{@work_at}}"
+    return ("#{?#{e|<:%s,3600},#{=/18/…:%s},#{?#{e|<:%s,86400},#{=/12/…:%s},#{=/8/…:%s}}}"
+            % (age, slogan, age, slogan, slogan))
+
+
+def pin_block(tab, tab_cur, left, tab_age=None):
     """Tab strip with pinned tabs. A window whose `@pinned` option is 1 (tmux-pin-tab; dash and sessions by default)
     is drawn in status-left, right after `left`, and left out of the scrolling window list - so it never scrolls
     away and stays clickable (range=window). tab / tab_cur are the variant's own window-status formats."""
@@ -111,11 +125,16 @@ def pin_block(tab, tab_cur, left):
     pin = lambda body: "#{?#{@pinned},%s,}" % body
     strip = "#{W:%s,%s}" % (pin("#[range=window|#{window_index}]" + t + " #[norange]"),
                             pin("#[range=window|#{window_index}]" + c + " #[norange]"))
+    # The other tabs: tmux-tabs writes each session's @tab_order (most recent work first, drawn with @tab_fmt /
+    # @tab_cur_fmt); tmux's own window list stands in for a session that has none yet.
+    a = esc(tab_age or tab)
     return f"""set -g window-status-separator ""
-set -g window-status-format "#{{?#{{@pinned}},,{t} }}"
-set -g window-status-current-format "#{{?#{{@pinned}},,{c} }}"
-set -g status-left-length 140
-set -g status-left "{left}{strip}"
+set -g window-status-format "#{{?#{{@pinned}},,#{{?#{{@tab_order}},,{t} }}}}"
+set -g window-status-current-format "#{{?#{{@pinned}},,#{{?#{{@tab_order}},,{c} }}}}"
+set -g @tab_fmt "{a} "
+set -g @tab_cur_fmt "{c} "
+set -g status-left-length 1000
+set -g status-left "{left}{strip}#{{T:@tab_order}}"
 """
 
 
@@ -125,7 +144,8 @@ def apply_tmux(variant):
         a = ATTN["default"]
         TMUX_THEME.write_text("# dash-theme: default look (no other overrides)\n"
                               + pin_block(mark(a) + "#[default]" + num(a, "#[default]") + ":#W#{window_flags}",
-                                          mark(a, "default") + "#I:#W#{window_flags}", "[#{session_name}] ")
+                                          mark(a, "default") + "#I:#W#{window_flags}", "[#{session_name}] ",
+                                          mark(a) + AGE + num(a, AGE) + ":#W#{window_flags}")
                               + f'set -g status-right-length 80\nset -g status-right "{needs_you(a, "default")}"\n')
     else:
         p, badge = palette(variant), VARIANTS[variant][0]
@@ -134,6 +154,7 @@ def apply_tmux(variant):
         a = ATTN[variant]
         plain = f"#[fg={p['muted']},nobold]"
         tab = f"#[fg={p['muted']},bg={p['bg']}] {mark(a)}{plain}{num(a, plain)} #{{=/18/…:{SLOGAN}}} "
+        tab_age = f"#[fg={p['muted']},bg={p['bg']}] {mark(a)}{AGE}{num(a, AGE)} {aged_title(SLOGAN)} "
         tab_cur = (f"#[fg={p['bg']},bg={p['accent']},bold] {mark(a, p['bg'])}#I {SLOGAN} "
                    f"#[fg={p['accent']},bg={p['bg']},nobold]{PL}")
         left = f"#[fg={p['accent']},bg={p['grey']},bold] {badge} #[fg={p['fg']},bg={p['grey']},nobold]#S #[fg={p['grey']},bg={p['bg']}]{PL} "
@@ -143,14 +164,14 @@ set -g message-style "fg={p['bg']},bg={p['accent']},bold"
 set -g mode-style "fg={p['bg']},bg={p['second']}"
 set -g pane-border-style "fg={p['grey_border']}"
 set -g pane-active-border-style "fg={p['active_border']},bold"
-{pin_block(tab, tab_cur, left)}set -g status-right-length 80
+{pin_block(tab, tab_cur, left, tab_age)}set -g status-right-length 80
 set -g status-right "{needs_you(a, p['muted'])}"
 """)
     hook = "source-file -q ~/.tmux/theme.conf"
     if TMUX_CONF.exists() and hook not in TMUX_CONF.read_text():
         with open(TMUX_CONF, "a") as fh:
             fh.write(f"\n# colours: written by dash-theme (magi | eva01 | eva02 | default); keep this line last\n{hook}\n")
-    paint = "set-hook -g client-attached 'run-shell -b \"~/.local/bin/dash-theme paint\"'"
+    paint = "set-hook -g client-attached[0] 'run-shell -b \"~/.local/bin/dash-theme paint\"'"
     if TMUX_CONF.exists() and "dash-theme paint" not in TMUX_CONF.read_text():
         with open(TMUX_CONF, "a") as fh:
             fh.write(f"# terminals that attach later get the active palette too (no-op while the theme is default)\n{paint}\n")
@@ -348,7 +369,10 @@ def main():
         colours.write_text("{}\n")
     else:
         p = palette(arg)
-        colours.write_text(json.dumps({"accent": p["accent"], "second": p["second"], "grey": p["grey"], "bg": p["bg"]}) + "\n")
+        t = DASH_TINT.get(arg, {})
+        colours.write_text(json.dumps({"accent": p["accent"], "second": p["second"], "grey": p["grey"], "bg": p["bg"],
+                                       **ATTN[arg],                         # alert / done / warn: verdicts, needs-you
+                                       **{k: t[k] for k in ("border", "text", "active") if k in t}}) + "\n")
     subprocess.run(["pkill", "-WINCH", "-f", "clock-panel"], capture_output=True)   # it draws once a minute: repaint now
     STATE.write_text(arg + "\n")
     print(f"theme: {arg}")

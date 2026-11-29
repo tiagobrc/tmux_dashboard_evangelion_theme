@@ -1,5 +1,6 @@
 #!/bin/bash
-# Open (or jump to) the "dash" window: btop + HPC SLURM jobs | Claude sessions + usage + sensors + clock + weather + Spotify.
+# Open (or jump to) the "dash" window: MAGI system panel (or btop) + HPC SLURM jobs | Claude sessions + usage + sensors +
+# clock + weather + Spotify.
 # usage: tmux-dashboard [session] [window-index] [-d]   (-d: create without switching to it; any position)
 #        tmux-dashboard <session> --auto                (session-created hook: add it as the first window,
 #                                                        unless the session carries TMUX_NO_AUTODASH)
@@ -38,7 +39,10 @@ if [ -z "$idx" ]; then
     fi
 fi
 [ -z "$auto" ] && tmux list-windows -t "=$sess" -F '#{window_index}' | grep -qx "$idx" && before="-b"
-read -r win main < <(tmux new-window $detach $before -P -F '#{window_id} #{pane_id}' -t "=$sess:$idx" -n dash -c "$HOME" dash-btop)
+# the system pane: the MAGI panel, or btop with DASH_SYSTEM=btop (environment, else ~/.config/tmux-dashboard/config)
+system="${DASH_SYSTEM:-$(sed -n 's/^DASH_SYSTEM=//p' "$HOME/.config/tmux-dashboard/config" 2>/dev/null | tail -1 | tr -d "\"' ")}"
+[ "$system" = btop ] && system=dash-btop || system=magi-panel
+read -r win main < <(tmux new-window $detach $before -P -F '#{window_id} #{pane_id}' -t "=$sess:$idx" -n dash -c "$HOME" "$system")
 # if the window could not be created, stop: every split below would otherwise land in whatever window is current
 if [ -z "$win" ] || [ -z "$main" ]; then
     tmux display-message "tmux-dashboard: could not create the dash window in $sess"

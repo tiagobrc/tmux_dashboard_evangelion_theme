@@ -1,5 +1,19 @@
 # tmux-dashboard news
 
+## 2026-11-29: the MAGI system panel, tabs by recent work
+
+- **MAGI system panel** (`magi-panel`) replaces btop in the dashboard: MELCHIOR·1 (compute), BALTHASAR·2 (memory and
+  storage) and CASPER·3 (who is using the machine, by Claude window), each with a verdict. Stdlib only: per-core ticks
+  and memory from the Mach host calls, pressure and swap from sysctl, 64-bit interface counters, statvfs, the sensors
+  pane's macmon sample (now published to `shared/macmon.json`) and one shared `ps` every 10 s. `tmux-dash-layout`
+  sizes the system pane by what runs in it: MAGI takes 14-24 rows where btop took 24-30 (the rest goes to the sessions
+  list) and keeps a 3-line strip where btop was parked on one row. `DASH_SYSTEM=btop` brings btop back.
+- **Tabs by recent work.** `tmux-tabs` orders each session's tab strip by `@work_at` (prompt, end of turn, permission,
+  error; seeded from the session registry), coloured and shortened by age, with "+N older" and its menu
+  (click, or `prefix O`). Window numbers never change.
+- Tab titles drop Claude's idle `✳`.
+- A plain `set-hook -g client-attached` later in `tmux.conf` wiped the hooks at other indexes; it now sets `[0]`.
+
 ## 2026-11-29: which session needs you
 
 - **The hook.** `claude-state-hook` runs on Claude Code's prompt, permission, notification, tool, stop and session

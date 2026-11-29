@@ -61,6 +61,7 @@ can no longer be resumed or restored; its spend still counts if the dashboard ha
 | Key | Does |
 |---|---|
 | `prefix a` | the next Claude session that needs you, in any tmux session; again for the one after |
+| `prefix O` | a menu of the tabs that did not fit ("+N older"); clicking "+N older" opens it too |
 | `prefix g` | the dashboard (window 0); recreated if you closed it |
 | `prefix S` | the session browser (window 1); recreated if you closed it |
 | `prefix T` | pin or unpin the current tab |
@@ -96,7 +97,7 @@ there) marks each session's tmux window:
 | usage | rate limits, spend at API prices, the size of the spend index |
 | slurm | your queue on the cluster and the last 24 h of jobs |
 | local jobs | jobs Claude sessions started on this Mac, and the ones that ended in the last 24 h |
-| btop | system monitor |
+| MAGI system | the machine: compute, memory and storage, and who is using it (see below); `DASH_SYSTEM=btop` puts btop back |
 | sensors | power and temperatures |
 | clock | the time |
 | weather | the forecast from Open-Meteo |
@@ -158,6 +159,23 @@ there) marks each session's tmux window:
 In a tall window the usage pane has room for every line:
 
 <img src="docs/img/dashboard-narrow.png" alt="The dash window in a tall layout" width="560">
+
+### MAGI system pane
+
+Three units, each with a verdict that answers "may I start another job?": 承認 NOMINAL, 警告 CAUTION, 否決 CRITICAL.
+
+| Unit | Shows | Goes to CAUTION when |
+|---|---|---|
+| MELCHIOR·1 | busy cores of all, a strip per die (E and P cores), the last 5 min, GPU, die temperature, fan, power | ¾ of the cores are busy, load passes the core count, the die reaches 85°C or the fan 70% |
+| BALTHASAR·2 | memory used / cache / free, pressure, swap, every volume, the network while it moves | memory pressure, under 15% available, swapping, a watched volume under 5% or 100G, or all volumes together under 5% |
+| CASPER·3 | what makes the machine busy: jobs by Claude window, the Claude sessions themselves, other apps, the rest of macOS | an app uses more than 4 cores, or one job more than half the memory |
+
+- Load is drawn in the theme's colours, never red: a busy machine is a working one. Only a verdict changes colour, after
+  3 samples in a row (15 to clear), so nothing flickers.
+- Every volume shows its own `◀` when low. Only `MAGI_WATCH_VOLUMES` (default `Data`) moves the verdict by itself, so a
+  mirror disk that is always full does not hold BALTHASAR in CAUTION.
+- GPU, temperature, fan and power come from the sensors pane's macmon; there is no second macmon.
+- Where the layout has no room it is a 1- or 3-line strip. It costs about as much as btop (~0.6% of one core).
 
 ### Local jobs pane
 
@@ -271,6 +289,16 @@ Close a session without losing its task.
 
 ## Tabs and window numbers
 
+- **Most recent work first.** After the pinned tabs, the tab strip runs from the window you last worked in to the one
+  you worked in longest ago: your last prompt or Claude's last finished turn there (`@work_at`, stamped by
+  `claude-state-hook`). A new window counts as just used. Window numbers never change, so `prefix <number>` still goes
+  where it went; only the drawing order follows the work.
+- **Age shows in the colour and the length.** Bright under 15 minutes, then fading at 1 hour and 1 day. Titles get 18
+  characters under an hour, 12 under a day, 8 beyond, so more tabs fit.
+- **"+N older".** The tabs that do not fit the narrowest terminal showing the session. Click it, or `prefix O`, for a
+  menu of them, most recent first. The current window is always drawn.
+- `tmux-tabs` writes the order; tmux redraws everything else live. `tmux-tabs --print` shows it.
+
 - **Pinned tabs** stay at the left of the status bar and never scroll away. `dash` and `sessions` are pinned by their
   launchers; `tmux-pin-tab toggle|on|off|list|defaults` handles the rest.
 - **`tmux-claude-renumber`** (`prefix R`) closes the gaps in the window numbers. It keeps `dash` at 0 and `sessions` at 1,
@@ -312,6 +340,8 @@ Settings go in `~/.config/tmux-dashboard/config` as `KEY=VALUE` lines. The templ
 | `PARK_MODEL` | haiku | the model that writes a parked thread's note; `off` keeps the stub |
 | `WEEKLY_EXPORT_DIR` | empty | where `claude-session-index --weekly` writes `Claude week <YYYY-Www>.md`; empty prints it |
 | `SESSION_BLOCK_ORDER` | Gen,Cyt,Seq,Exp | the browser's block order |
+| `DASH_SYSTEM` | magi | the dashboard's system pane: `magi` or `btop` |
+| `MAGI_WATCH_VOLUMES` | Data | volumes whose own free space can turn BALTHASAR to CAUTION |
 
 ## Optional pieces
 

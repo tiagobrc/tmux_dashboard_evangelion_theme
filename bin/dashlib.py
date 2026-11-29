@@ -138,6 +138,24 @@ def shared(name, max_age, fetch):
         return data
 
 
+def publish(name, data):
+    """Leave `data` in SHARED/<name>.json for another panel to read with latest() - for a value one panel already
+    streams (macmon), where a second reader must not start a second stream."""
+    try:
+        SHARED.mkdir(parents=True, exist_ok=True)
+        _write_json(SHARED / f"{name}.json", {"t": time.time(), "data": data})
+    except OSError:
+        pass
+
+
+def latest(name, max_age):
+    """The data publish() left under `name`, or None when there is none or it is older than `max_age` seconds."""
+    d = _read_json(SHARED / f"{name}.json")
+    if isinstance(d, dict) and 0 <= time.time() - d.get("t", 0) < max_age:
+        return d.get("data")
+    return None
+
+
 class Screen:
     """Writes a frame only when it differs from the last one or the pane was resized, so an idle panel costs tmux
     (and an SSH client watching it) nothing."""
