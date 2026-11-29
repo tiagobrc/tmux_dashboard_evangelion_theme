@@ -8,7 +8,7 @@ A panel loop built from them:
         screen.show(dashlib.safe(render))
         dashlib.wait(3)              # 3 s while the window is on screen; while it is not, re-check every HIDDEN_EVERY
 """
-import fcntl, json, os, select, shutil, signal, subprocess, sys, time, traceback, zlib
+import fcntl, json, os, re, select, shutil, signal, subprocess, sys, time, traceback, unicodedata, zlib
 from pathlib import Path
 
 DASH = Path.home() / ".claude" / "dash"
@@ -205,3 +205,58 @@ def theme_hex(key, default=None):
     """The active dash-theme colour `key` as '#rrggbb', or `default`."""
     d = _read_json(THEME)
     return d.get(key, default) if isinstance(d, dict) else default
+
+
+# ---- text that fits: cells, not characters ----
+_ANSI = re.compile(r"\033\[[0-9;?]*[A-Za-z]")
+
+
+def cw(ch):
+    """Display width of one character: 0 for marks and format characters (combining accents, the emoji variation
+    selector U+FE0F, the zero-width joiner), 2 for wide ones (CJK, most emoji), else 1."""
+    if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def cells(s):
+    """Visible width of `s`: escape codes take no cell."""
+    return sum(map(cw, _ANSI.sub("", s)))
+
+
+def cut(s, n):
+    """Plain text `s` in at most `n` cells, '…' when cut."""
+    if n <= 0:
+        return ""
+    if cells(s) <= n:
+        return s
+    out, w = [], 0
+    for ch in s:
+        if w + cw(ch) > n - 1:
+            break
+        out.append(ch)
+        w += cw(ch)
+    return "".join(out) + "…"
+
+
+_SGR = re.compile(r"\033\[[0-9;]*m")
+
+
+def fit(line, width):
+    """`line` cut to `width` visible cells, colour codes kept intact, '…' where text was cut, colours reset at the
+    end. A line wider than its pane would wrap and scroll the pane."""
+    if cells(line) <= width:
+        return line + "\033[0m"
+    out, seen, pos = [], 0, 0
+    room = max(width - 1, 0)                      # one cell for the '…'
+    for m in list(_SGR.finditer(line)) + [None]:
+        chunk = line[pos:m.start()] if m else line[pos:]
+        for ch in chunk:
+            if seen + cw(ch) > room:
+                return "".join(out) + ("…" if width > 0 else "") + "\033[0m"
+            out.append(ch)
+            seen += cw(ch)
+        if m:
+            out.append(m.group())
+            pos = m.end()
+    return "".join(out) + "\033[0m"

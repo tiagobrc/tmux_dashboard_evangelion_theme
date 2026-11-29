@@ -57,8 +57,7 @@ def warm_tint():
     return BOLD + dashlib.theme("second", "\033[96m")
 
 
-def _w(ch):
-    return 0 if unicodedata.combining(ch) else 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+_w = dashlib.cw   # 0 for marks, U+FE0F and the zero-width joiner; 2 for wide
 
 
 def cells(s):
@@ -492,12 +491,20 @@ def main():
     _fresh.wait(3)                                        # the first frame with the spend, when it is quick
     screen, drawing = dashlib.Screen(), threading.Lock()
 
+    again = [False]
+
     def draw(*_):
-        if drawing.acquire(blocking=False):               # SIGWINCH can land mid-frame
-            try:
+        if not drawing.acquire(blocking=False):           # SIGWINCH landed mid-frame: that frame draws once more,
+            again[0] = True                               # at the new size, instead of waiting for the next tick
+            return
+        try:
+            while True:
+                again[0] = False
                 screen.show(dashlib.safe(render))
-            finally:
-                drawing.release()
+                if not again[0]:
+                    break
+        finally:
+            drawing.release()
 
     sys.stdout.write("\033[?25l\033[2J")
     signal.signal(signal.SIGWINCH, draw)                  # redraw on a layout change, not at the next tick

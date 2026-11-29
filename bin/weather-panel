@@ -46,16 +46,7 @@ CODES = [((0,), "☀", YELLOW, "clear"), ((1, 2), "☼", YELLOW, "partly cloudy"
 ANSI = re.compile(r"\033\[[0-9;]*m")
 
 
-def fit(line, width):
-    """Cut to `width` visible cells keeping escape codes intact (a wrapped line would scroll the pane)."""
-    out, seen, pos = [], 0, 0
-    for m in ANSI.finditer(line):
-        chunk = line[pos:m.start()]
-        take = max(0, min(len(chunk), width - seen))
-        out.append(chunk[:take]); seen += take
-        out.append(m.group()); pos = m.end()
-    out.append(line[pos:][:max(0, width - seen)])
-    return "".join(out) + OFF
+fit = dashlib.fit   # cells, not characters; colour codes kept; "…" where cut
 
 
 def cells(text):
@@ -120,8 +111,9 @@ def render():
     out = [now]
     if rows >= 4:
         for name, dg, dcol, dword, hi, lo, rain in days[:rows - 1]:
-            out.append(f" {name} {dcol}{dg}{OFF} {n(hi)}/{n(lo)}°C {DIM}{n(f(hi))}/{n(f(lo))}°F{OFF} " + (f"{dword:<13}" if cols >= 52 else "")
-                       + f"{DIM}{BLUE if (rain or 0) >= 50 else ''}☂ {n(rain)}%{OFF}")
+            c_, f_ = f"{n(hi)}/{n(lo)}°C", f"{n(f(hi))}/{n(f(lo))}°F"   # padded, so the rows line up
+            out.append(f" {name} {dcol}{dg}{OFF} {c_:<8} {DIM}{f_:<9}{OFF} " + (f"{dword:<13}" if cols >= 52 else "")
+                       + f"{DIM}{BLUE if (rain or 0) >= 50 else ''}☂ {n(rain):>3}%{OFF}")
     else:
         # whole days only, as many as fit (a cut one reads "Sat ☁ 1"); °C alone when not even one fits with °F
         for fahrenheit in (True, False):

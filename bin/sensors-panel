@@ -15,6 +15,9 @@ INTERVAL_MS = 4000
 TEMP_RANGE = (30.0, 100.0)  # fixed sparkline scale, so its height means the same thing every day
 ISMC_EVERY = 15  # s between SMC reads (one read is ~0.3 s)
 BLOCKS = " ▁▂▃▄▅▆▇█"
+# macmon now and then returns another SMC key's value for sys_power (3539 W, 990 W were seen on a ~40 W Mac
+# Studio). One such sample used to set the peak and flatten the sparkline until it left the 27-min history.
+MAX_SANE_W = 1000.0
 # iSMC reports ~160 temperature keys on an M3 Ultra; show the hottest sensor of each zone.
 # Watermark keys ("... Max"/"... Min") and fixed calibration references are left out.
 ZONES = [("CPU cores", r"^CPU (Performance|Efficiency) Core \d+$|^CPU Die Max$"),
@@ -73,17 +76,26 @@ def render(s, hist, zones=None):
         out.append(f" {label} {heat(t)}{t:5.1f}°C{OFF} {heat(max(hist[key]))}{spark(hist[key], *TEMP_RANGE, w)}{OFF}")
     fans = s.get("fans") or []
     if fans:
-        frac = max(f["rpm"] / f["max_rpm"] for f in fans if f.get("max_rpm"))
-        rpm = " / ".join(f"{f['rpm']:.0f}" for f in fans)
-        out.append(f" Fan {bar(frac, 10)} {frac:4.0%}  {rpm} rpm")
+        frac = max((f["rpm"] / f["max_rpm"] for f in fans if f.get("max_rpm")), default=None)
+        rpm = " / ".join(f"{f.get('rpm', 0):.0f}" for f in fans)
+        if frac is None:
+            out.append(f" Fan {rpm} rpm")
+        else:
+            out.append(f" Fan {bar(frac, 10)} {frac:4.0%}  {rpm} rpm")
     sysw = s.get("sys_power")
-    if sysw is not None:
+    if isinstance(sysw, (int, float)) and 0 <= sysw < MAX_SANE_W:
         hist["sys_power"].append(sysw)
-        peak = max(max(hist["sys_power"]), 60.0)
-        out.append(f" Pwr {BOLD}{sysw:5.1f} W{OFF} {DIM}{spark(hist['sys_power'], 0, peak, w)}{OFF}")
+    if hist["sys_power"]:
+        sysw = hist["sys_power"][-1]
+        top = max(hist["sys_power"])
+        tail = f" {DIM}peak {top:3.0f} W{OFF}"
+        out.append(f" Pwr {BOLD}{sysw:5.1f} W{OFF} {DIM}{spark(hist['sys_power'], 0, max(top, 60.0), max(w - 12, 4))}{OFF}"
+                   + tail)
         cpu, gpu, ram = (s.get(k) or 0 for k in ("cpu_power", "gpu_power", "ram_power"))
-        if any(round(v, 1) for v in (cpu, gpu, ram)):   # macmon reads 0 for all three on this Mac: no row of zeros
-            out.append(f"{DIM}     cpu {cpu:.1f} · gpu {gpu:.1f} · ram {ram:.1f} W   peak {max(hist['sys_power']):.0f} W{OFF}")
+        # macmon reads ~0 for all three on some Macs (M3 Ultra, macOS 27); GPU noise of 0.1 W must not make the
+        # row flicker in and out, so it shows only when the parts add up to something real.
+        if cpu + gpu + ram >= 1.0:
+            out.append(f"{DIM}     cpu {cpu:.1f} · gpu {gpu:.1f} · ram {ram:.1f} W{OFF}")
     if zones:
         title = f" hottest per zone · {zones['_total'][1]} SMC sensors "
         out.append(f"{DIM}{title.center(cols - 1, '─')}{OFF}")

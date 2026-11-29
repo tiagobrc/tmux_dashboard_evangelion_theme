@@ -177,7 +177,7 @@ def copy_text(text):
 
 def _w(ch):
     """Display width of one character: 2 for wide (CJK, emoji), 0 for combining marks, else 1."""
-    if unicodedata.combining(ch):
+    if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):   # incl. U+FE0F and ZWJ
         return 0
     return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
 

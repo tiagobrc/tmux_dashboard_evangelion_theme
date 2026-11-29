@@ -115,40 +115,33 @@ def fetch():
         cache["error"] = f"{type(e).__name__}: cluster unreachable"
     finally:
         cache["retry_at"] = time.time() + RETRY if cache.get("error") else 0   # from now: a timeout took 90 s
-        fd, tmp = tempfile.mkstemp(dir=DASH, prefix=".tmp-")
-        with os.fdopen(fd, "w") as fh:
-            json.dump(cache, fh)
-        os.replace(tmp, CACHE)
         try:
-            LOCK.unlink()
-        except OSError:
-            pass
+            fd, tmp = tempfile.mkstemp(dir=DASH, prefix=".tmp-")
+            with os.fdopen(fd, "w") as fh:
+                json.dump(cache, fh)
+            os.replace(tmp, CACHE)
+        finally:   # a full disk must not leave the lock behind: every dashboard would stop polling for 180 s
+            try:
+                LOCK.unlink()
+            except OSError:
+                pass
 
 
 def clip(text, n):
-    return text if len(text) <= n else text[:n - 1] + "…"
+    return dashlib.cut(text, n)   # cells: a job name with a wide character must not push the columns
 
 
 ANSI = re.compile(r"\033\[[0-9;]*m")
 
 
-def fit(line, width):
-    """Truncate to `width` visible cells, keeping escape codes intact - a wrapped line would scroll the pane."""
-    out, seen, pos = [], 0, 0
-    for m in ANSI.finditer(line):
-        chunk = line[pos:m.start()]
-        take = max(0, min(len(chunk), width - seen))
-        out.append(chunk[:take]); seen += take
-        out.append(m.group()); pos = m.end()
-    chunk = line[pos:]
-    out.append(chunk[:max(0, width - seen)])
-    return "".join(out) + OFF
+fit = dashlib.fit   # cells, not characters; colour codes kept; "…" where cut
 
 
 def render():
     cols, height = shutil.get_terminal_size()
     c, now = read_cache(), time.time()
-    queue = c.get("squeue") or []
+    queue = [r for r in (c.get("squeue") or []) if isinstance(r, list) and len(r) >= 3]   # a short line from squeue
+                                                                                          # must not raise every frame
     done = [r for r in (c.get("sacct") or []) if len(r) >= 6 and not r[2].startswith(("RUNNING", "PENDING"))]
     done.sort(key=lambda r: r[4], reverse=True)   # most recent first
     running = sum(1 for r in queue if r[2] == "RUNNING")

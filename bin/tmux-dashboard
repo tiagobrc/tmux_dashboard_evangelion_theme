@@ -1,15 +1,20 @@
 #!/bin/bash
 # Open (or jump to) the "dash" window: btop + HPC SLURM jobs | Claude sessions + usage + sensors + clock + weather + Spotify.
-# usage: tmux-dashboard [session] [window-index] [-d]   (-d: create without switching to it)
+# usage: tmux-dashboard [session] [window-index] [-d]   (-d: create without switching to it; any position)
 #        tmux-dashboard <session> --auto                (session-created hook: add it as the first window,
 #                                                        unless the session carries TMUX_NO_AUTODASH)
 export PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH"
-sess="${1:-$(tmux display -p '#S')}"
-idx="$2"
-detach="$3"
-[ "$idx" = "-d" ] && { detach="-d"; idx=""; }   # tolerate `-d` in the index position
+sess="" idx="" detach="" autoflag=""
+for a in "$@"; do                  # flags anywhere; then the first plain word is the session, the second the index
+    case "$a" in
+        -d) detach="-d" ;;
+        --auto) autoflag=1 ;;
+        *) if [ -z "$sess" ]; then sess="$a"; elif [ -z "$idx" ]; then idx="$a"; fi ;;
+    esac
+done
+[ -z "$sess" ] && sess="$(tmux display -p '#S')"
 
-if [ "$idx" = "--auto" ]; then
+if [ -n "$autoflag" ]; then
     # tmux-claude-restore marks its sessions so it can place windows by index itself
     tmux show-environment -t "=$sess" TMUX_NO_AUTODASH 2>/dev/null | grep -q '=1' && exit 0
     tmux list-windows -t "=$sess" -F '#W' | grep -qx dash && exit 0
@@ -21,17 +26,18 @@ if tmux list-windows -t "=$sess" -F '#W' | grep -qx dash; then
 fi
 
 # no index given: --auto appends and swaps into the first slot below; a manual open (prefix+g after closing it) goes back
-# to its standard slot, window 0 - inserted with -b when a Claude window sits there, which shifts the ones behind it up
+# to its standard slot, the session's first index (base-index) - inserted with -b when a window sits there, which shifts
+# the ones behind it up. An explicit index gets the same treatment, as in tmux-sessions-window.
 before=""
 if [ -z "$idx" ]; then
     if [ -n "$auto" ]; then
         # a bare "=sess:" resolves to the current window, hence the explicit last-index lookup
         idx=$(( $(tmux list-windows -t "=$sess" -F '#{window_index}' | sort -n | tail -1) + 1 ))
     else
-        idx=0
-        tmux list-windows -t "=$sess" -F '#{window_index}' | grep -qx 0 && before="-b"
+        idx=$(tmux show -gv base-index 2>/dev/null); idx=${idx:-0}
     fi
 fi
+[ -z "$auto" ] && tmux list-windows -t "=$sess" -F '#{window_index}' | grep -qx "$idx" && before="-b"
 read -r win main < <(tmux new-window $detach $before -P -F '#{window_id} #{pane_id}' -t "=$sess:$idx" -n dash -c "$HOME" dash-btop)
 # if the window could not be created, stop: every split below would otherwise land in whatever window is current
 if [ -z "$win" ] || [ -z "$main" ]; then

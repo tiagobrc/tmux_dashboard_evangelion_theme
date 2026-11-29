@@ -64,7 +64,8 @@ def max_age(s):
 
 
 def clip(text, n):
-    return text if len(text) <= n else text[:max(n - 1, 1)] + "…"
+    """`text` in at most `n` cells: a Japanese title is twice as wide as its length."""
+    return dashlib.cut(text, max(n, 2))
 
 
 def mmss(seconds):

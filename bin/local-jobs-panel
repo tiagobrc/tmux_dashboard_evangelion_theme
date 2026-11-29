@@ -22,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import dashlib
+import claude_sessions as cs   # cs.running(): a registry entry whose pid was reused is not a live session
 
 DASH = Path.home() / ".claude" / "dash"
 POLL = 10               # s between scans; one scan is ~0.1 s of ps walking every process of this user
@@ -47,15 +48,7 @@ LIBC = ctypes.CDLL(ctypes.util.find_library("c"))
 PLUMBING = re.compile(r"(/|^)claude( |$)|claude (daemon|bg-)|local-jobs-panel")
 
 
-def fit(line, width):
-    out, seen, pos = [], 0, 0
-    for m in ANSI.finditer(line):
-        chunk = line[pos:m.start()]
-        take = max(0, min(len(chunk), width - seen))
-        out.append(chunk[:take]); seen += take
-        out.append(m.group()); pos = m.end()
-    out.append(line[pos:][:max(0, width - seen)])
-    return "".join(out) + OFF
+fit = dashlib.fit   # cells, not characters; colour codes kept; "…" where cut
 
 
 def etime(s):
@@ -218,7 +211,9 @@ def sessions():
             s = json.loads(f.read_text())
         except (OSError, ValueError):
             continue
-        pane = panes.get(s.get("tmux", "").rpartition(".")[2])
+        if not cs.running(s):        # a leftover file whose pid now belongs to another process would claim its jobs
+            continue
+        pane = panes.get((s.get("tmux") or "").rpartition(".")[2])
         title = re.sub(r"^[^\w(]\s+", "", pane[1]).strip() if pane else s.get("name", "")
         res[s.get("pid")] = (pane[0] if pane else "-", title or Path(s.get("cwd", "")).name, s.get("status", "?"))
     return res
@@ -295,10 +290,15 @@ def collect(live):
 
 
 def load_state():
+    """{sort, filter} from the state file; anything unknown or malformed is dropped (an unknown sort would raise in
+    SORTS.index on every key press, outside safe(), and crash-loop the pane through its respawn hook)."""
     try:
-        return json.loads(STATE.read_text())
+        st = json.loads(STATE.read_text())
     except (OSError, ValueError):
         return {}
+    if not isinstance(st, dict):
+        return {}
+    return {k: v for k, v in st.items() if (k, v) in {("sort", x) for x in SORTS} | {("filter", x) for x in FILTERS}}
 
 
 def save_state(s):
@@ -429,7 +429,7 @@ def render(sort, flt):
     if done and flt in ("all", "long", "done"):
         if flt == "long":
             done = [r for r in done if r["end"] - r["start"] >= LONG_AGE]
-        out.append(f"{DIM}{row('', 'ended', 'mem', 'ran', 'done · last 24 h · exit code not observable')}{OFF}")
+        out.append(f"{DIM}{row('', 'ended', 'mem', 'ran', 'done in 24 h · exit code unknown')}{OFF}")
         for r in done:                     # ended as HH:MM, yesterday's too: within 24 h, a time later than now is yesterday
             end = time.strftime("%H:%M", time.localtime(r["end"]))
             out.append(f"{DIM}{row(r['where'], end, mem(r['rss']), dashlib.dur(r['end'] - r['start']), r['label'][:label_w])}{OFF}")

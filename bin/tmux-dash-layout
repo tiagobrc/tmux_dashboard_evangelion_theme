@@ -37,7 +37,7 @@ fits is used, tall tried first on a portrait screen; a window under 40x14 is lef
 get a readable row there, and the hook re-fits it once it grows). Panes are found by the command they run (ROLES); the
 optional 9th, local-jobs-panel, sits beside SLURM. One custom layout string per shape is enough, tmux checks its checksum.
 """
-import fcntl, subprocess
+import fcntl, subprocess, time
 from pathlib import Path
 
 ROLES = ["dash-btop", "slurm-panel", "claude-sessions-panel", "claude-usage-panel", "sensors-panel",
@@ -55,7 +55,12 @@ DASH_ONLY = "#{?#{==:#{window_name},dash},%s,}"   # other windows print an empty
 
 
 def tmux(*args):
-    return subprocess.run(["tmux", *args], capture_output=True, text=True).stdout.strip()
+    """tmux's output, or '' - with a timeout: this runs under the layout lock, and one hung call would queue every later
+    window-resized hook behind it for good."""
+    try:
+        return subprocess.run(["tmux", *args], capture_output=True, text=True, timeout=5).stdout.strip()
+    except subprocess.TimeoutExpired:
+        return ""
 
 
 def checksum(layout):
@@ -191,19 +196,24 @@ def main():
         # order the chosen layout visits its cells (btop is not always first: dash-theme finds it by its command)
         for i, want in enumerate(by_role[c] for c in cells):
             if now[i] != want:
-                subprocess.run(["tmux", "swap-pane", "-d", "-s", f"%{want}", "-t", f"%{now[i]}"])
+                tmux("swap-pane", "-d", "-s", f"%{want}", "-t", f"%{now[i]}")
                 j = now.index(want)
                 now[i], now[j] = now[j], now[i]
         layout = f"{checksum(body)},{body}"
         if tmux("display", "-p", "-t", wid, "#{window_layout}") != layout:
-            subprocess.run(["tmux", "select-layout", "-t", wid, layout])
+            tmux("select-layout", "-t", wid, layout)
 
 
 # a burst of window-resized hooks runs one at a time, so their pane swaps cannot interleave
 try:
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     lock = open(LOCK, "w")
-    fcntl.flock(lock, fcntl.LOCK_EX)
+    for _ in range(300):                      # wait our turn, but at most ~30 s: a wedged holder must not block forever
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            time.sleep(0.1)
 except OSError:
     pass
 main()
