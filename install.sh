@@ -99,7 +99,7 @@ else:
     print("set statusLine -> claude-statusline in ~/.claude/settings.json")
 PY
 
-# ---- Claude Code hooks: which session needs you (tabs, status-right, prefix + a, the sessions pane) ----------------
+# ---- Claude Code hooks: which session needs you (tabs, status-right, prefix + a, the sessions pane), wake gate ----
 # claude-state-hook marks the session's tmux window; it is added beside any hooks already there, never in their place.
 python3 - <<'PY'
 import json, os, shutil, time
@@ -113,20 +113,23 @@ except FileNotFoundError:
     d = {}
 hooks = d.setdefault("hooks", {})
 added = []
-for event, arg in events.items():
+wanted = [(event, "claude-state-hook", f"{cmd} {arg}") for event, arg in events.items()]
+# the wake-cost gate: holds back, once, a prompt that would wake a big cold session (WAKE_GATE_USD)
+wanted.append(("UserPromptSubmit", "claude-wake-gate", os.path.expanduser("~/.local/bin/claude-wake-gate")))
+for event, name, command in wanted:
     entries = hooks.setdefault(event, [])
-    if any("claude-state-hook" in h.get("command", "") for e in entries for h in e.get("hooks", [])):
+    if any(name in h.get("command", "") for e in entries for h in e.get("hooks", [])):
         continue
-    entries.append({"hooks": [{"type": "command", "command": f"{cmd} {arg}", "timeout": 5}]})
-    added.append(event)
+    entries.append({"hooks": [{"type": "command", "command": command, "timeout": 10}]})
+    added.append(f"{name} on {event}")
 if added:
     os.makedirs(os.path.dirname(p), exist_ok=True)
     if os.path.exists(p):
         shutil.copy2(p, p + time.strftime(".bak-%Y%m%d-%H%M%S"))
     json.dump(d, open(p, "w"), indent=2)
-    print("added claude-state-hook to ~/.claude/settings.json for " + ", ".join(added))
+    print("added to ~/.claude/settings.json: " + ", ".join(added))
 else:
-    print("claude-state-hook already in ~/.claude/settings.json")
+    print("claude-state-hook and claude-wake-gate already in ~/.claude/settings.json")
 PY
 
 # ---- stamp the rate-limit readings already on disk ----------------------------------------------------------------

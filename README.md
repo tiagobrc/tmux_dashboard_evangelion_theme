@@ -269,6 +269,21 @@ title, note age and folder.
 **In a shell.** `claude-session-index` prints the same table, filtered by any words you give it:
 `claude-session-index pcr --idle`. Other options include `--json`, `--block Exp` and `--weekly`.
 
+## Wake-cost gate
+
+A prompt to a session whose cache has gone cold, when waking it would cost at least `WAKE_GATE_USD` ($2), is held back
+once (`claude-wake-gate`, a `UserPromptSubmit` hook that `install.sh` adds):
+
+```
+↻ Waking this session re-sends 644K tokens: $13, then $.16 a step.
+  Send it again to wake it - your prompt is in the tmux buffer (prefix ]).
+  Cheaper: /exit, then prefix S, this session, Enter, n - a fresh session from its note or a digest,
+  which does not wake this one.
+```
+
+- Sending it again wakes the session; the gate holds only the first prompt of each cold spell.
+- Slash commands pass, and so does anything it cannot price. `WAKE_GATE_USD=0` turns it off.
+
 ## Threads
 
 Close a session without losing its task.
@@ -308,7 +323,9 @@ Close a session without losing its task.
   where it went; only the drawing order follows the work.
 - **Age shows in the colour and the length.** Bright under 15 minutes, then fading at 1 hour and 1 day. Titles get 18
   characters under an hour, 12 under a day, 8 beyond, so more tabs fit.
-- **"+N older".** The tabs that do not fit the narrowest terminal showing the session. Click it, or `prefix O`, for a
+- **"+N older".** The tabs that do not fit the narrowest terminal showing the session - space alone decides, not
+  age. The current tab is drawn with its whole title and counted so, and the strip is refitted on every window
+  switch: a short current tab lets more of the older ones out. Click it, or `prefix O`, for a
   menu of them, most recent first. The current window is always drawn.
 - `tmux-tabs` writes the order; tmux redraws everything else live. `tmux-tabs --print` shows it.
 
@@ -350,6 +367,7 @@ Settings go in `~/.config/tmux-dashboard/config` as `KEY=VALUE` lines. The templ
 | `MONTH_BUDGET_USD` | empty | monthly budget at API prices |
 | `PACE_WINDOW_DAYS` | 7 | days of spend the month's projection extrapolates from; 0 = whole-month average |
 | `SESSION_CODES` | empty | experiment-code prefixes beyond Exp, Gen, Cyt and Seq, spelled as they should appear (`TC,LM`) |
+| `WAKE_GATE_USD` | 2 | wake cost from which a prompt to a cold session is held back once; 0 = off |
 | `PARK_MODEL` | haiku | the model that writes a parked thread's note; `off` keeps the stub |
 | `WEEKLY_EXPORT_DIR` | empty | where `claude-session-index --weekly` writes `Claude week <YYYY-Www>.md`; empty prints it |
 | `SESSION_BLOCK_ORDER` | Gen,Cyt,Seq,Exp | the browser's block order |

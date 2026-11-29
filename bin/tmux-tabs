@@ -83,15 +83,15 @@ def menu(client, older):
 
 def main(menu_client=None):
     fmt = SEP.join(["#{session_id}", "#{window_id}", "#{window_index}", "#{@pinned}", "#{@work_at}",
-                    "#{window_activity}", "#{pane_title}", "#{host}", "#{window_name}"])
+                    "#{window_activity}", "#{pane_title}", "#{host}", "#{window_name}", "#{window_active}"])
     rows = [l.split(SEP) for l in tmux("list-windows", "-a", "-F", fmt).splitlines()]
-    rows = [r for r in rows if len(r) == 9]
+    rows = [r for r in rows if len(r) == 10]
     if not rows:
         return
     reg = None
     seed = []
     by_session = {}
-    for sid, wid, idx, pinned, work, act, title, host, name in rows:
+    for sid, wid, idx, pinned, work, act, title, host, name, active in rows:
         if not re.fullmatch(r"\d+(\.\d+)?", work or ""):
             if reg is None:
                 reg = registry_times()
@@ -101,7 +101,7 @@ def main(menu_client=None):
             tmux(*seed_cmd)
         label = name if title == host else title
         by_session.setdefault(sid, []).append({"id": wid, "idx": idx, "pinned": pinned == "1", "work": float(work),
-                                                "label": re.sub(r"^[^\w(]\s+", "", label)})
+                                                "label": re.sub(r"^[^\w(]\s+", "", label), "active": active == "1"})
     widths = {}
     for line in tmux("list-clients", "-F", "#{session_id} #{client_width}").splitlines():
         sid, _, w = line.partition(" ")
@@ -113,18 +113,23 @@ def main(menu_client=None):
         pinned = [w for w in wins if w["pinned"]]
         rest = sorted((w for w in wins if not w["pinned"]), key=lambda w: -w["work"])
         width = widths.get(sid, 200)
-        budget = width - RIGHT_RESERVE - (cells(names.get(sid, "")) + 10) \
-            - sum(len(w["idx"]) + min(cells(w["label"]), TITLE_MAX) + 4 for w in pinned)
+        # the current tab is drawn with its whole title (dash-theme's @tab_cur_fmt), so it takes its real width - and
+        # the strip is redrawn on every window switch: a short current tab leaves room for more of the older ones
+        cur = lambda w, cut: len(w["idx"]) + (cells(w["label"]) + 2 if w["active"] else min(cells(w["label"]), cut))
+        budget = width - RIGHT_RESERVE - (cells(names.get(sid, "")) + 10) - sum(cur(w, TITLE_MAX) + 4 for w in pinned)
+        current = next((w for w in rest if w["active"]), None)
+        if current:
+            budget -= cur(current, 0) + 5                   # always drawn, wherever it falls in the order
         shown, used = [], 0
         now = time.time()
         for w in rest:
             cut = 18 if now - w["work"] < 3600 else 12 if now - w["work"] < 86400 else 8   # dash-theme aged_title()
-            need = len(w["idx"]) + min(cells(w["label"]), cut) + 5      # " ▲12 title  "
+            need = 0 if w["active"] else cur(w, cut) + 5                 # " ▲12 title  "; the current one is counted
             if used + need > budget - 11 and len(shown) < len(rest) - 1:      # keep room for "+N older"
                 break
             shown.append(w)
             used += need
-        older = rest[len(shown):]
+        older = [w for w in rest[len(shown):]]
         order = "".join(tab(w["id"]) for w in shown) + "".join(tab(w["id"], current_only=True) for w in older)
         if older:
             order += OLDER % len(older)

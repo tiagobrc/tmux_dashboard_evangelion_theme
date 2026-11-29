@@ -29,6 +29,9 @@ PARK_MODEL=haiku
 
 # Claude panes. Context (thousand tokens) that turns yellow / red; minutes of warm cache left at which an idle session
 # past CTX_WARN_K gets a tmux nudge (0 = off); monthly budget at API prices (empty = none).
+# Wake-cost gate (claude-wake-gate): a prompt to a cold session that would cost at least this much to wake (USD at API
+# prices) is held back once, with the cost and the cheaper way; sending it again wakes it. 0 = off.
+WAKE_GATE_USD=2
 CTX_WARN_K=200
 CTX_CLEAR_K=400
 NUDGE_MIN=10

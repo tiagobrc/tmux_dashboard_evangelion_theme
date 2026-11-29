@@ -1,5 +1,14 @@
 # tmux-dashboard news
 
+## 2026-11-29: wake-cost gate
+
+- **`claude-wake-gate`** (UserPromptSubmit): the first prompt of a cold spell to a session that would cost at least
+  `WAKE_GATE_USD` (2) to wake is held back with the cost, the step price after it and the cheaper way (a fresh session
+  from its note or a digest). The prompt goes to the tmux buffer `wake-gate` (prefix ] pastes it); sending again wakes
+  the session. Priced with `claude_sessions.context()` from the transcript's last response, ~60 ms. Slash commands and
+  anything it cannot price pass. Its window is set back from "working" to "seen".
+- **Tabs**: the current tab counts at its full width, and the strip is refitted on every window switch.
+
 ## 2026-11-29: MAGI consensus, no black space
 
 - **MAGI consensus** at the right end of the status bar (`MAGI 承認`, the worst unit and why, or `◇ MAGI 不明` when
