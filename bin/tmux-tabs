@@ -25,7 +25,7 @@ REGISTRY = Path.home() / ".claude" / "sessions"
 LOCK = Path.home() / ".claude" / "dash" / "tabs.lock"
 SEP = "\x1f"
 TITLE_MAX = 18          # the tab format cuts a title to 18 cells (#{=/18/…:...})
-RIGHT_RESERVE = 26      # cells kept free for status-right (the needs-you list)
+RIGHT_RESERVE = 38      # cells kept free for status-right (the needs-you list, the MAGI consensus)
 OLDER = "#[range=user|older]#[fg=#6a6a6a] +%d older #[norange]"   # a click opens the menu (tmux.conf)
 
 

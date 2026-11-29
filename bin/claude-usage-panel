@@ -384,6 +384,53 @@ def month_plot(width, rows):
     return out
 
 
+def model_name(m):
+    """'claude-opus-5-5' -> 'Opus 5.5', 'claude-sonnet-4-5-20250929 fast' -> 'Sonnet 4.5 fast'."""
+    fast = m.endswith(" fast")
+    parts = m.removesuffix(" fast").removeprefix("claude-").split("-")
+    parts = [p for p in parts if not (p.isdigit() and len(p) == 8)]            # a date suffix
+    name = parts[0].title() + (" " + ".".join(p for p in parts[1:] if p.isdigit()) if len(parts) > 1 else "")
+    return name + (" fast" if fast else "")
+
+
+def mix_lines(width, rows):
+    """Where this month's money went, in the rows the month plot leaves: by model, then project (the browser's
+    blocks), then the costliest sessions - a bar each, as a share of the month."""
+    mix = _data.get("mix")
+    if rows < 4 or not mix or not mix.get("total"):
+        return []
+    total, accent = mix["total"], dashlib.theme("accent", YELLOW)
+    month = date.today().strftime("%B")
+    out = ["", fit([f"{BOLD} {month} so far{OFF}{GREY}  where the {cs.money(total)} went{OFF}",
+                    f"{BOLD} {month} so far{OFF}"], width)]
+    kind_w, name_w = 9, 16
+    bar_w = max(width - kind_w - name_w - 15, 4)
+
+    def line(kind, name, v):
+        share = v / total
+        return clip(f" {GREY}{kind:<{kind_w - 1}}{OFF}{cut(name, name_w - 1):<{name_w}}{bar(share, bar_w, accent)} "
+                    f"{cs.money(v):>5} {share:4.0%}", width)
+
+    top = lambda d, n: [(k, v) for k, v in sorted(d.items(), key=lambda kv: -kv[1]) if v >= 0.5][:n]
+    rows_left = rows - 2
+    models = top(mix["by_model"], min(3, rows_left))
+    rows_left -= len(models)
+    blocks = top(mix["by_block"], min(4, max(rows_left - 2, 1))) if rows_left > 0 else []
+    rows_left -= len(blocks)
+    sessions = top(mix["by_session"], max(rows_left, 0))
+    names = _data.get("rows") or {}
+    for i, (k, v) in enumerate(models):
+        out.append(line("model" if i == 0 else "", model_name(k), v))
+    for i, (k, v) in enumerate(blocks):
+        out.append(line("project" if i == 0 else "", k, v))
+    for i, (sid, v) in enumerate(sessions):
+        r = names.get(sid) or {}
+        live = r.get("live") or {}
+        where = f"w{live['window_index']} " if live.get("window_index") is not None else ""
+        out.append(line("session" if i == 0 else "", where + (r.get("title") or sid[:8]), v))
+    return out
+
+
 def render():
     cols, height = shutil.get_terminal_size()
     width, now, tint = cols - 1, time.time(), warm_tint()     # never the last column: no pending wrap, no scroll
@@ -406,7 +453,9 @@ def render():
     plot = month_plot(width, min(room - (len(bars) if room - len(bars) >= PLOT_ROWS[0] else 0), PLOT_ROWS[1]))
     if room - len(plot) >= len(bars) > 0:
         keep.append((9, bars))
+        room -= len(bars)
     keep.append((10, plot))
+    keep.append((11, mix_lines(width, room - len(plot))))     # whatever is left: where this month's money went
     out = [l for _, lines in sorted(keep) for l in lines]
     return "\033[H" + "\033[K\n".join(out) + "\033[K\033[J"
 
@@ -430,7 +479,8 @@ def count(full=True):
     if full:
         rows = cs.build()
         got.update(days=cs.spend_days(rows), rows={r["id"]: r for r in rows}, here=my_session(),
-                   index=cs.spend_index_size())
+                   index=cs.spend_index_size(),
+                   mix=cs.spend_breakdown(first=date.today().replace(day=1).isoformat(), rows=rows))
     return got
 
 

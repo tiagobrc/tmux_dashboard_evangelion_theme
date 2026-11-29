@@ -227,6 +227,45 @@ def legend(spare, width, tint, text):
     return [clip(l, width) for l in out]
 
 
+_threads = {"at": 0.0, "rows": []}
+
+
+def open_threads():
+    """Open handoff notes (/handoff, Ctrl-T in the browser), newest first, without those a newer note carries on
+    (its `continues:`). Re-read at most once a minute."""
+    if time.time() - _threads["at"] >= 60:
+        try:
+            notes = cs.handoffs()
+            carried = {n["continues"] for n in notes.values() if n.get("continues")}
+            _threads["rows"] = sorted((n for sid, n in notes.items() if n["status"] == "open" and sid not in carried),
+                                      key=lambda n: -n["updated"])
+        except Exception:
+            pass                                          # keep the last good list
+        _threads["at"] = time.time()
+    return _threads["rows"]
+
+
+def threads_block(spare, width, now):
+    """The rows the session list leaves free: open threads, each its title and its next step."""
+    rows = open_threads()
+    if spare < 4 or not rows:
+        return []
+    head = f"{BOLD} Open threads{OFF}{GREY} · {len(rows)} · newest first" + (" · prefix S to continue" if width >= 66 else "")
+    out = ["", clip(head + OFF, width)]
+    for n in rows:
+        if len(out) + 2 > spare:
+            break
+        age = now - n["updated"]
+        tint = LEVEL[1] if age > 7 * 86400 else GREY
+        title = n["title"] or Path(n["path"]).stem[:8]
+        out.append(clip(f" {tint}{dashlib.dur(age):>5}{OFF} {cut(title, width - 8)}", width))
+        out.append(clip(f"{GREY}       → {cut(n['next'] or '(no next step)', width - 10)}{OFF}", width))
+    more = len(rows) - (len(out) - 2) // 2
+    if more > 0 and len(out) < spare:
+        out.append(f"{GREY}       … {more} more in the session browser's Open block{OFF}")
+    return out
+
+
 def render():
     cols, height = shutil.get_terminal_size()
     width, now, text = cols - 1, time.time(), warm_tint()      # never the last column: no pending wrap, no scroll
@@ -273,7 +312,12 @@ def render():
         more = f"{GREY} … {len(hidden)} more" + (f" · {OFF}{RED}{big} over {cs.CTX_CLEAR // 1000}K{OFF}{GREY} hidden" if big else "")
         out.append(clip(more + OFF if cells(more) <= width else more.removesuffix(" hidden") + OFF, width))
     else:
-        out += legend(height - len(out), width, tint, text)
+        spare = height - len(out)
+        if spare >= 9 and open_threads():                # room for the short legend and the open threads
+            out += legend(3, width, tint, text)
+            out += threads_block(height - len(out), width, now)
+        else:
+            out += legend(spare, width, tint, text)
     out = out[:max(height, 1)]
     return "\033[H" + "\033[K\n".join(out) + "\033[K\033[J"
 

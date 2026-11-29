@@ -29,6 +29,8 @@ import claude_sessions as cs   # cs.setting(): ~/.config/tmux-dashboard/config
 
 TICK = 2.0                     # s between samples
 HIST_EVERY = 5.0               # s between history points: 60 points = 5 min
+HIDDEN_SCAN = 30.0             # s between process scans while no client shows the panel
+CHART_MAX = 8                  # rows a history chart may take: taller, a bar is a tower and the chart loses its shape
 UP, DOWN = 3, 15               # samples before a verdict rises / falls
 
 
@@ -303,7 +305,7 @@ def scan():
     rows.sort(key=lambda r: -r["cpu"])
     others = sorted(({"name": k, "cpu": v[0], "rss": v[1], "n": v[2]} for k, v in apps.items()),
                     key=lambda r: -(r["cpu"] + r["rss"] / GiB / 8))
-    return {"jobs": [r for r in rows if r["cpu"] >= 1 or r["rss"] >= GiB][:12], "apps": others[:8],
+    return {"jobs": [r for r in rows if r["cpu"] >= 1 or r["rss"] >= GiB][:12], "apps": others[:30],
             "claude": {"cpu": claude[0], "rss": claude[1], "n": len(sess)},
             "listed_cpu": sum(p[1] for p in procs.values()), "nsess": len(sess),
             "working": len({r["win"] for r in rows if r["cpu"] >= 5})}
@@ -315,7 +317,13 @@ class Machine:
         self.prev = ticks()
         self.kinds = core_kinds(len(self.prev))
         self.cores = [0.0] * len(self.prev)
-        self.hist = deque(maxlen=60)
+        self.hist = deque(maxlen=120)       # busy cores every 5 s: 10 min
+        self.mem_hist = deque(maxlen=120)   # memory used (bytes), on the same beat
+        self.saved_at = time.time()
+        old = dashlib.latest("magi-hist", 600)          # a restart keeps the charts (any dashboard's, < 10 min old)
+        if isinstance(old, dict):
+            self.hist.extend(v for v in old.get("cpu", []) if isinstance(v, (int, float)))
+            self.mem_hist.extend(v for v in old.get("mem", []) if isinstance(v, (int, float)))
         self.hist_at = time.time()          # the first sample's delta spans almost no time: kept out of the history
         self.mem = None
         self.vols, self.vols_at = [], 0
@@ -332,10 +340,15 @@ class Machine:
                           for (b0, t0), (b1, t1) in zip(self.prev, cur)]
             self.prev = cur
         busy = sum(self.cores)
+        self.mem = memory()
         if now - self.hist_at >= HIST_EVERY:
             self.hist.append(busy)
+            if self.mem:
+                self.mem_hist.append(self.mem["used"])
             self.hist_at = now
-        self.mem = memory()
+        if now - self.saved_at >= 30:
+            dashlib.publish("magi-hist", {"cpu": list(self.hist), "mem": list(self.mem_hist)})
+            self.saved_at = now
         if now - self.vols_at >= 30:
             self.vols, self.vols_at = volumes(), now
         nb = net_bytes()
@@ -428,9 +441,10 @@ def rate(bps):
     return f"{bps:.0f} B/s"
 
 
-def strip(cores, kinds, which, ramp):
-    return "".join(f"{heat(c, ramp)}{SPARK[min(7, int(c * 8))] if c >= 0.02 else '·'}"
-                   for c, k in zip(cores, kinds) if k == which) + OFF
+def strip(cores, kinds, which, ramp, gap=""):
+    """One glyph per core of kind `which`, height and colour by load; `gap` after each when there is room."""
+    return "".join(f"{heat(c, ramp)}{SPARK[min(7, int(c * 8))] if c >= 0.02 else '·'}{gap}"
+                   for c, k in zip(cores, kinds) if k == which).rstrip() + OFF
 
 
 def dies(kinds):
@@ -490,13 +504,20 @@ def melchior_lines(m, mac, width, pal, height=1):
           f"{pal['grey']}load {la[0]:.1f} {la[1]:.1f} {la[2]:.1f}{OFF}")
     cores = []
     ds = dies(m.kinds)
+    per_die = max((b - a for a, b in ds), default=n)
+    gap = " " if width >= 16 + 2 * per_die else ""          # a core per two cells reads from across the room
     for i, (a, b) in enumerate(ds):
         name = f"die {i + 1} " if len(ds) > 1 else ""
-        cores.append(f" {pal['grey']}{name}E{OFF} {strip(m.cores[a:b], m.kinds[a:b], 'E', ramp)}"
-                     f"  {pal['grey']}P{OFF} {strip(m.cores[a:b], m.kinds[a:b], 'P', ramp)}")
-    top = max(n * 0.5, max(m.hist, default=1), 1)
-    hist = chart(m.hist, top, max(width - 8, 8), height, ramp) if height > 1 else [spark(m.hist, top, max(width - 8, 8), ramp)]
-    hist = [f" {pal['grey']}{'5 min' if i == len(hist) - 1 else '':<6}{OFF}{h}" for i, h in enumerate(hist)]
+        cores.append(f" {pal['grey']}{name}E{OFF} {strip(m.cores[a:b], m.kinds[a:b], 'E', ramp, gap)}"
+                     f"  {pal['grey']}P{OFF} {strip(m.cores[a:b], m.kinds[a:b], 'P', ramp, gap)}")
+    # the history scales to its own peak, so a quiet machine still draws a shape and not a black box
+    peak = max((v for v in m.hist if v == v), default=0.0)
+    top = max(peak * 1.15, 2.0)
+    hw = max(width - 8, 8)
+    hist = chart(m.hist, top, hw, height, ramp) if height > 1 else [spark(m.hist, top, hw, ramp)]
+    span = f"{max(min(len(m.hist), hw) * HIST_EVERY // 60, 1):.0f} min"
+    label = lambda i: (span if i == len(hist) - 1 else f"{peak:.1f}" if i == 0 and len(hist) > 1 else "")
+    hist = [f" {pal['grey']}{label(i):<6}{OFF}{h}" for i, h in enumerate(hist)]
     bits = []
     if gpu_frac is not None:
         bits.append(f"GPU {bar([(gpu_frac, heat(gpu_frac, ramp), '█')], 10)} {gpu_frac:4.0%}")
@@ -510,12 +531,13 @@ def melchior_lines(m, mac, width, pal, height=1):
     return [l1] + cores + [l4] + hist
 
 
-def balthasar_lines(m, width, pal):
+def balthasar_lines(m, width, pal, height=0):
     ramp, mem = pal["ramp"], m.mem or {}
     tot = mem.get("total") or 1
     used, cache, free = mem.get("used", 0), mem.get("cache", 0), mem.get("free", 0)
     pr = {1: "normal", 2: "WARN", 4: "CRITICAL"}.get(mem.get("pressure", 1), "?")
-    out = [f" {BOLD}MEM{OFF} {gb(used)} used · {gb(cache)} cache · {gb(free)} free of {gb(tot)}",
+    head = f" {BOLD}MEM{OFF} {gb(used)} used · {gb(cache)} cache · {gb(free)} free" + (f" of {gb(tot)}" if width >= 50 else "")
+    out = [head,
            " " + bar([(used / tot, heat(0.9, ramp), "█"), (cache / tot, heat(0.3, ramp), "▒")], max(width - 3, 10)),
            f" {pal['grey']}pressure{OFF} {pr}   {pal['grey']}swap{OFF} {gb(mem.get('swap', 0)) if mem.get('swap') else '0'}"
            f"   {pal['grey']}compressed{OFF} {gb(mem.get('compressed', 0))}"]
@@ -528,6 +550,15 @@ def balthasar_lines(m, width, pal):
     moving = {k: v for k, v in m.net.items() if v[0] + v[1] >= 1e6}
     for k, (rx, tx) in sorted(moving.items(), key=lambda kv: -(kv[1][0] + kv[1][1]))[:2]:
         out.append(f" {pal['grey']}net {k}{OFF}  ↓ {rate(rx)}  ↑ {rate(tx)}")
+    spare = height - len(out)
+    if spare >= 2 and m.mem_hist:                        # memory used over the last 5 min, scaled to its own range
+        lo, hi = min(m.mem_hist), max(m.mem_hist)
+        span = max(hi - lo, tot * 0.01)
+        base = max(lo - span * 0.25, 0)
+        rows = chart([v - base for v in m.mem_hist], (hi - base) * 1.05 or 1, max(width - 8, 8), spare, ramp)
+        span = f"{max(min(len(m.mem_hist), width - 8) * HIST_EVERY // 60, 1):.0f} min"
+        out += [f" {pal['grey']}{(gb(hi) if i == 0 else span if i == len(rows) - 1 else ''):<6}{OFF}{r}"
+                for i, r in enumerate(rows)]
     return out
 
 
@@ -539,13 +570,14 @@ def casper_lines(m, who, width, pal, rows):
     listed = who["listed_cpu"] / 100
     rest = max(busy - listed, 0)
     wide = width >= 90
-    tw = min(max(width - (66 if wide else 34), 10), 48)   # the bar stays next to its label on a wide pane
+    cap = 12 if wide else 6                             # bar cells: one per core
+    tw = min(max(width - (66 if wide else 22 + cap), 10), 48)   # the bar stays next to its label on a wide pane
     head = f" {pal['grey']}{'win':>4} {'cores':>5} {'mem':>6}  {'what':<{tw}}" + ("   session" if wide else "") + OFF
     out = [head]
 
     def row(win, cpu, rss, label, title=""):
         c = cpu / 100
-        b = f"{heat(c / 8, ramp)}{'█' * min(int(c), 12)}{'▌' if c - int(c) >= 0.5 else ''}{OFF}"
+        b = f"{heat(c / 8, ramp)}{'█' * min(int(c), cap)}{'▌' if c - int(c) >= 0.5 and int(c) < cap else ''}{OFF}"
         line = f" {win:>4} {c:5.1f} {gb(rss) if rss else '':>6}  {dashlib.cut(label, tw):<{tw}} {b}"
         if wide and title:
             line += " " * max(13 - min(int(c), 12) - (c - int(c) >= 0.5), 1) + f"{pal['grey']}{title}{OFF}"
@@ -555,11 +587,13 @@ def casper_lines(m, who, width, pal, rows):
     for j in jobs[:max(rows // 2, 2)]:
         out.append(row(j["win"], j["cpu"], j["rss"], j["label"], j["title"]))
     if not jobs:
-        out.append(f" {pal['grey']}{'':>4} no job from a Claude session is using the machine{OFF}")
+        out.append(f" {pal['grey']}{'':>4} no Claude job is using the machine{OFF}")
     out.append(f" {pal['grey']}{'·':>4} {who['claude']['cpu'] / 100:5.1f} {gb(who['claude']['rss']):>6}  "
                f"{who['nsess']} Claude sessions themselves{OFF}")
     room = max(rows - len(out) - 1, 0)
-    for a in [a for a in who["apps"] if a["cpu"] >= 10 or a["rss"] >= 2 * GiB][:room]:
+    big = [a for a in who["apps"] if a["cpu"] >= 10 or a["rss"] >= 2 * GiB]
+    rest_apps = [a for a in who["apps"] if a not in big]
+    for a in (big + rest_apps)[:room]:                   # the heavy ones, then the next ones while rows are free
         label = a["name"] + (f" ({a['n']} procs)" if a["n"] > 1 else "")
         out.append(row("·", a["cpu"], a["rss"], label))
     out.append(f" {pal['grey']}{'·':>4} {rest:5.1f} {'':>6}  macOS and everything else{OFF}")
@@ -601,7 +635,6 @@ def render(m, mac, who):
     cols, rows = shutil.get_terminal_size()
     width = cols - 1
     pal = palette()
-    m.judge(mac, who)
     names = ("MELCHIOR·1", "BALTHASAR·2", "CASPER·3")
     up = time.time() - (struct.unpack_from("<q", sysctl_raw("kern.boottime", 16) or b"\0" * 8)[0] or time.time())
     host = socket.gethostname().split(".")[0]
@@ -622,12 +655,35 @@ def render(m, mac, who):
                          f"{busy:.1f}/{n} {strip(m.cores, m.kinds, 'E', pal['ramp'])} {strip(m.cores, m.kinds, 'P', pal['ramp'])}",
                          f"mem {gb(mem.get('used', 0))}/{gb(mem.get('total', 0))} · " + (m.reason[1] or "storage ok"),
                          " · ".join(f"w{j['win']} {j['label'].split()[0]} {j['cpu'] / 100:.1f}c" for j in job[:3]) or "no Claude job"))]
+    elif cols >= 140 and rows >= 12:                        # landscape: MELCHIOR over BALTHASAR | CASPER
+        # Each chart keeps the proportions it has in portrait (at most CHART_MAX rows): the two charted units share
+        # the left half, one above the other, and CASPER - a list, the one unit that gains from height - takes the
+        # right half at full height.
+        wl = (width - 1) // 2
+        wr = width - 1 - wl
+        inner = rows - 1                                    # under the summary line
+        h_mel = inner // 2
+        h_bal = inner - h_mel
+        base = len(melchior_lines(m, mac, wl - 2, pal, 1))
+        mel = melchior_lines(m, mac, wl - 2, pal, max(min(h_mel - 2 - base + 1, CHART_MAX), 1))
+        bal_base = len(balthasar_lines(m, wl - 2, pal))
+        bal = balthasar_lines(m, wl - 2, pal, min(h_bal - 2, bal_base + CHART_MAX))
+        cas = casper_lines(m, who, wr - 2, pal, inner - 2)
+        working = f"{(who or {}).get('working', 0)} of {(who or {}).get('nsess', 0)} sessions working"
+        left = (boxed(names[0], m.level[0], (mel + [""] * h_mel)[:h_mel - 2], wl, pal)
+                + boxed(names[1], m.level[1], (bal + [""] * h_bal)[:h_bal - 2], wl, pal))
+        right = boxed(names[2], m.level[2], (cas + [""] * inner)[:inner - 2], wr, pal, working)
+        lines = [summary(m, pal, width, f"{host} · up {dashlib.dur(up)}")] + side_by_side(left, right)
     elif cols >= 100 and rows >= 18:                        # tall: two boxes side by side, CASPER below
         half = (width - 1) // 2
-        bal_lines = balthasar_lines(m, width - half - 3, pal)
         base = len(melchior_lines(m, mac, half - 2, pal, 1))
-        h = max(len(bal_lines), base + 2, 7)
-        mel_lines = melchior_lines(m, mac, half - 2, pal, h - base + 1)
+        # The split depends on the pane's size only, never on what is listed, so no frame moves when a process
+        # comes or goes: the upper boxes take about half the rows (room kept for BALTHASAR's two network lines),
+        # CASPER the rest. Spare rows in the boxes go to their charts.
+        bal_fixed = 3 + len(m.vols) + 2
+        h = max(bal_fixed, base + 2, 7, min(int((rows - 1) * 0.5) - 2, base + 12))
+        bal_lines = balthasar_lines(m, width - half - 3, pal, min(h, len(balthasar_lines(m, width - half - 3, pal)) + CHART_MAX))
+        mel_lines = melchior_lines(m, mac, half - 2, pal, min(h - base + 1, CHART_MAX))
         mel = boxed(names[0], m.level[0], mel_lines + [""] * (h - len(mel_lines)), half, pal)
         bal = boxed(names[1], m.level[1], bal_lines + [""] * (h - len(bal_lines)), width - half - 1, pal)
         top = [summary(m, pal, width, f"{host} · up {dashlib.dur(up)}")] + side_by_side(mel, bal)
@@ -646,12 +702,30 @@ def render(m, mac, who):
     return "\033[H" + "".join(l + "\033[K\n" for l in lines).rstrip("\n") + "\033[J"
 
 
+UNIT = ("MEL", "BAL", "CAS")
+STATUS_EVERY = 60                # s: the status bar's verdict is refreshed at least this often (its age shows when stale)
+
+
 def publish(m):
-    """The verdicts for the status bar (a MAGI consensus), only when they change."""
-    state = {"m": m.level[0], "b": m.level[1], "c": m.level[2], "reason": [r for r in m.reason]}
-    if state != getattr(publish, "last", None):
-        dashlib.publish("magi", state)
-        publish.last = state
+    """The verdicts, for the MAGI consensus at the right of the tmux status bar (dash-theme draws it from the global
+    options @magi_m/b/c = 0|1|2, @magi_why = the worst unit and its reason, @magi_at = when) and for anything else in
+    ~/.claude/dash/shared/magi.json. tmux is told only on a change, or every STATUS_EVERY s so the bar can tell a
+    live verdict from a panel that stopped."""
+    worst = max(range(3), key=lambda i: m.level[i])
+    why = f"{UNIT[worst]} {WORD[m.level[worst]][0]} {m.reason[worst]}".strip() if m.level[worst] else ""
+    state = {"m": m.level[0], "b": m.level[1], "c": m.level[2], "reason": list(m.reason), "why": why}
+    now = time.time()
+    if state == getattr(publish, "last", None) and now - getattr(publish, "at", 0) < STATUS_EVERY:
+        return
+    dashlib.publish("magi", state)
+    try:
+        subprocess.run(["tmux", "set", "-g", "@magi_m", str(m.level[0]), ";", "set", "-g", "@magi_b", str(m.level[1]),
+                        ";", "set", "-g", "@magi_c", str(m.level[2]), ";", "set", "-g", "@magi_why",
+                        dashlib.cut(why, 40).replace("#", "##"), ";", "set", "-g", "@magi_at", str(int(now))],
+                       capture_output=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    publish.last, publish.at = state, now
 
 
 def main():
@@ -659,23 +733,37 @@ def main():
     if "--once" in sys.argv:
         time.sleep(1)
         m.sample()
-        print(render(m, dashlib.latest("macmon", 12), scan()))
+        mac, who = dashlib.latest("macmon", 12), scan()
+        m.judge(mac, who)
+        print(render(m, mac, who))
         return
     screen = dashlib.Screen()
     wake = dashlib.winch_fd()
     sys.stdout.write("\033[?25l\033[2J")
+    # Hidden, the panel stops drawing but keeps judging, because the status bar shows the verdicts in every window:
+    # a sample every HIST_EVERY s (Mach calls, microseconds) and the process scan every HIDDEN_SCAN s.
+    who, scanned = None, 0.0
     try:
         while True:
+            shown = dashlib.visible()
             m.sample()
+            if time.time() - scanned >= (9 if shown else HIDDEN_SCAN):
+                try:
+                    who = dashlib.shared("magi-scan", 9, scan)
+                except Exception:
+                    pass
+                scanned = time.time()
+            mac = dashlib.latest("macmon", 12)
             try:
-                who = dashlib.shared("magi-scan", 9, scan)
+                m.judge(mac, who)
             except Exception:
-                who = None
-            screen.show(dashlib.safe(render, m, dashlib.latest("macmon", 12), who))
+                pass
+            if shown:
+                screen.show(dashlib.safe(render, m, mac, who))
+            else:
+                screen.invalidate()                           # redraw at once when someone looks again
             publish(m)
-            if dashlib.wait(TICK, wake):                      # back from hidden: drop the delta that spans the gap
-                m.prev = ticks()
-                m.hist.clear()
+            dashlib._nap(TICK if shown else HIST_EVERY, wake)
     except KeyboardInterrupt:
         pass
     finally:

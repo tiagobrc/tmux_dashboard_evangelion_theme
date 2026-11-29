@@ -104,6 +104,10 @@ there) marks each session's tmux window:
 | spotify | what is playing; space, `n`, `p`, `+` and `-` work when the pane is focused |
 
 - **Fits the window.** On every resize the dashboard picks a layout that fits: wide, tall, compact or narrow.
+- **Fits the content.** The SLURM and local-jobs row shrinks to what they list (4 to 12 rows) and gives the rest to the
+  MAGI pane; a need that holds for 20 s re-fits the dashboard, so panes do not jump with every job.
+- **The wheel does nothing on the dashboard and the session browser.** It used to scroll a pane back into its old
+  frames.
 - **Hidden means idle.** The panels and the session browser pause while no tmux client shows them, and catch up
   within ~4 s when you look. The nudge and the budget message still come.
 - **Stray keys do nothing.** A key cannot quit btop or pause Spotify. Use `prefix i` to type into one pane.
@@ -128,6 +132,7 @@ there) marks each session's tmux window:
 
 - Busy sessions come first, then warm ones (least time left first), then cold ones (costliest to wake first).
 - When the list does not fit, it ends in `… N more · K over 400K hidden`.
+- **Open threads.** Rows the list leaves free show your open `/handoff` notes, newest first, each with its `next:` line.
 - **Nudge.** When an idle session past `CTX_WARN_K` has under `NUDGE_MIN` minutes of warm cache left, a tmux message
   tells you once: continue it now, or `/handoff`. It comes even while the dashboard is hidden.
 
@@ -153,6 +158,7 @@ there) marks each session's tmux window:
   - one bar per month, with its total above it;
   - this month is solid up to today and faded up to its pace;
   - a set budget is a red dotted line.
+- **Where it went.** Rows left under the month chart split this month's spend by model, project and session.
 - A short pane keeps the most important lines. With 7 rows to spare it adds the month bars, and with 9 more the last
   7 days.
 
@@ -170,6 +176,13 @@ Three units, each with a verdict that answers "may I start another job?": 承認
 | BALTHASAR·2 | memory used / cache / free, pressure, swap, every volume, the network while it moves | memory pressure, under 15% available, swapping, a watched volume under 5% or 100G, or all volumes together under 5% |
 | CASPER·3 | what makes the machine busy: jobs by Claude window, the Claude sessions themselves, other apps, the rest of macOS | an app uses more than 4 cores, or one job more than half the memory |
 
+- **The consensus in the status bar**, at the right end of every window: `MAGI 承認` while all three agree; the worst
+  unit and why otherwise (`MAGI BAL 警告 memory pressure`); `◇ MAGI 不明` in blue when no verdict came for 3 minutes (no
+  dashboard running). Click it for the dashboard. Hidden, the panel stops drawing but keeps judging, so the bar stays
+  true while you work elsewhere.
+- Portrait: two units side by side over CASPER. Landscape (140 columns and more): MELCHIOR over BALTHASAR, CASPER
+  beside them at full height. Spare rows
+  make the 10-minute charts taller; the charts survive a restart.
 - Load is drawn in the theme's colours, never red: a busy machine is a working one. Only a verdict changes colour, after
   3 samples in a row (15 to clear), so nothing flickers.
 - Every volume shows its own `◀` when low. Only `MAGI_WATCH_VOLUMES` (default `Data`) moves the verdict by itself, so a

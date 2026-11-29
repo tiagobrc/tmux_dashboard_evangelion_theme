@@ -48,8 +48,17 @@ BTOP, SLURM, SESS, USAGE, SENS, CLOCK, WX, SPOT, JOBS = range(9)
 #   max   rows beyond this go to the lists
 #   park  rows it gets where it cannot have w x h (compact, narrow): btop idles on one, MAGI shows a 3-line strip
 #   tall_w  narrowest window for the tall layout (its rows split in half: the sessions list needs ~48 columns)
-SYSTEM = {"btop": {"w": 80, "h": 24, "max": 30, "park": 1, "tall_w": 80},
-          "magi": {"w": 60, "h": 14, "max": 24, "park": 3, "tall_w": 96}}
+#   grow    where the SLURM row needs fewer rows than usual (an idle queue), the system pane may grow to this
+SYSTEM = {"btop": {"w": 80, "h": 24, "max": 30, "park": 1, "tall_w": 80, "grow": 30},
+          "magi": {"w": 60, "h": 14, "max": 24, "park": 3, "tall_w": 96, "grow": 34}}
+WANT = Path.home() / ".claude" / "dash" / "shared" / "want.json"   # rows the SLURM and local-jobs content needs
+SLURM_ROWS = (4, 12)         # that row never shrinks below / grows past these, whatever its content says
+NEED = [SLURM_ROWS[1]]       # the row the SLURM and local-jobs panes need now, set by main() from WANT
+
+
+def sl(rows):
+    """A SLURM-row target of `rows`, cut to what its content needs."""
+    return max(min(rows, NEED[0]), min(SLURM_ROWS[0], rows))
 SYS = dict(SYSTEM["btop"])   # the running window's, set by main()
 SESS_H = 12                  # rows promised to the sessions list (9 sessions + header + legend) wherever they fit
 SENSORS_H = 10               # rows the sensors widget needs
@@ -125,7 +134,8 @@ def wide(W, H, jobs):
     left = W - 1 - right
     if right < PANEL_W[0] or H < SYS["h"] + 4 or not r:
         return None
-    btop = min(max(H - 11, SYS["h"]), SYS["max"])  # SLURM + local jobs get 10 rows, or down to 3 on a short screen
+    btop = min(max(H - 1 - sl(10), SYS["h"]), SYS["grow"] if NEED[0] < 10 else SYS["max"])  # SLURM + local jobs: what
+                                                   # they need, up to 10 rows, or down to 3 on a short screen
     return ("{", [(left, ("[", [(btop, BTOP), (None, ("{", [(left - 1 - left // 2, SLURM), (None, jobs)]))])),
                   (None, ("[", [(r[SESS], SESS), (r[USAGE], USAGE), (r[SENS], SENS),
                                 (None, corner(right, r[CLOCK]))]))])
@@ -134,7 +144,8 @@ def wide(W, H, jobs):
 def tall(W, H, jobs):
     # rows named by their first pane: SESS = sessions | usage, SENS = sensors | clock, weather, Spotify
     r = share(H, {BTOP: SYS["h"], SLURM: 3, SESS: SESS_H, SENS: 8},
-              [(SENS, 10), (SLURM, 6), (SENS, 13), (SLURM, 8), (BTOP, SYS["max"]), (SLURM, 12), (SESS, H)])
+              [(SENS, 10), (SLURM, sl(6)), (SENS, 13), (SLURM, sl(8)), (BTOP, SYS["max"]), (SLURM, sl(12)),
+               (BTOP, min(SYS["max"] + 12 - sl(12), SYS["grow"])), (SESS, H)])   # the rows an idle SLURM row frees
     if W < max(SYS["w"], SYS["tall_w"]) or not r:
         return None
     b = share(r[SENS], {CLOCK: 2, WX: 2, SPOT: 2}, [(CLOCK, 5), (WX, 4), (WX, H)])
@@ -149,8 +160,8 @@ def compact(W, H, jobs):
     # btop cannot have 80x24 beside a usable sessions list: it is parked on one row ("terminal size too small")
     right = min(PANEL_W[0], W - 1 - 56)           # the sessions side keeps >= 56 columns
     left = W - 1 - right
-    l = share(H, {SESS: 3, SLURM: 2, BTOP: 1}, [(SESS, SESS_H), (BTOP, SYS["park"]), (SLURM, 6), (SESS, 30), (SLURM, 10),
-                                                (SESS, H)])
+    l = share(H, {SESS: 3, SLURM: 2, BTOP: 1}, [(SESS, SESS_H), (BTOP, SYS["park"]), (SLURM, sl(6)), (SESS, 30),
+                                                (SLURM, sl(10)), (SESS, H)])
     clock = [(CLOCK, 5)] if right - CLOCK_W - 1 >= 14 else []
     r = share(H, {USAGE: 3, SENS: 4, CLOCK: 2, WX: 2}, [(USAGE, 4), (SENS, SENSORS_H), (WX, 3)] + clock
               + [(USAGE, 13), (WX, H)])
@@ -182,6 +193,17 @@ def fit(W, H, jobs):
 
 
 def main():
+    try:                                        # what the SLURM row's two panes need (dashlib.want), and say it is used
+        import json
+        d = json.loads(WANT.read_text())
+        need = max(int(d.get(k, {}).get("rows") or 0) for k in ("slurm", "jobs"))
+        NEED[0] = need if need > 0 else SLURM_ROWS[1]
+        d["applied"] = {k: d[k]["rows"] for k in ("slurm", "jobs") if isinstance(d.get(k), dict)}
+        tmp = WANT.with_suffix(".layout.tmp")
+        tmp.write_text(json.dumps(d))
+        tmp.replace(WANT)
+    except (OSError, ValueError, TypeError, AttributeError):
+        NEED[0] = SLURM_ROWS[1]
     for line in tmux("list-windows", "-a", "-F", DASH_ONLY % "#{window_id} #{window_width} #{window_height}").splitlines():
         if not line:
             continue

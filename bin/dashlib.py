@@ -156,6 +156,32 @@ def latest(name, max_age):
     return None
 
 
+WANT = SHARED / "want.json"       # rows each panel's content needs, for tmux-dash-layout
+WANT_STEADY = 20                 # s a new need must hold before the dashboard is re-fitted
+
+
+def want(role, rows):
+    """Tell tmux-dash-layout that panel `role` has `rows` rows of content (before any cut to its pane). When that
+    differs from what the layout last used and has held for WANT_STEADY s, re-fit the dashboard - so an idle SLURM
+    pane gives its black rows away, and gets them back when jobs come, without panes jumping on every change."""
+    try:
+        now, d = time.time(), _read_json(WANT)
+        d = d if isinstance(d, dict) else {}
+        cur = d.get(role)
+        if not isinstance(cur, dict) or cur.get("rows") != rows:
+            d[role] = {"rows": rows, "since": now}
+            _write_json(WANT, d)
+            return
+        applied = (d.get("applied") or {}).get(role)
+        if applied != rows and now - cur.get("since", now) >= WANT_STEADY and now - d.get("asked", 0) >= WANT_STEADY:
+            d["asked"] = now
+            _write_json(WANT, d)
+            subprocess.Popen([str(Path(__file__).resolve().parent / "tmux-dash-layout")], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
 class Screen:
     """Writes a frame only when it differs from the last one or the pane was resized, so an idle panel costs tmux
     (and an SSH client watching it) nothing."""

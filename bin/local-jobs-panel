@@ -433,6 +433,7 @@ def render(sort, flt):
         for r in done:                     # ended as HH:MM, yesterday's too: within 24 h, a time later than now is yesterday
             end = time.strftime("%H:%M", time.localtime(r["end"]))
             out.append(f"{DIM}{row(r['where'], end, mem(r['rss']), dashlib.dur(r['end'] - r['start']), r['label'][:label_w])}{OFF}")
+    dashlib.want("jobs", len(out))                        # rows this content needs, for tmux-dash-layout
     if len(out) > height:
         hidden = len(out) - height + 1
         out = out[:height - 1] + [f"{DIM}   … {hidden} more{OFF}"]

@@ -176,6 +176,7 @@ def render():
         out.append(f" {colour}{mark} {jid:<9}{OFF} {clip(name, name_w):<{name_w}} {colour}{word.lower():<10}{OFF} "
                    f"{elapsed:>10}" + (f"   {DIM}ended {when:<11}" if cols >= 66 else f"  {DIM}{when:<11}")   # 59: half a
                    + (f" {clip(part, 18)}" if show_part else "") + OFF)                                            # portrait dash
+    dashlib.want("slurm", len(out))                       # an idle queue gives its rows to the other panes
     hidden = len(out) - height
     if hidden > 0:
         out = out[:height - 1] + [f"{DIM}   … {hidden + 1} more finished jobs in the last 24 h{OFF}"]

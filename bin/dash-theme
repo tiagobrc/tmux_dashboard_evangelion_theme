@@ -115,6 +115,18 @@ def aged_title(slogan):
             % (age, slogan, age, slogan, slogan))
 
 
+def magi_consensus(a, muted):
+    """status-right, far end: the MAGI panel's verdicts (magi-panel sets @magi_m/b/c, @magi_why, @magi_at).
+    Unanimous: `MAGI 承認`. Otherwise the worst unit and why, in the warn colour (alert when one is critical):
+    `MAGI BAL 警告 memory pressure`. No fresh verdict for 3 min - no dashboard running, or it stopped - is contact lost,
+    in pattern blue: `◇ MAGI 不明`. Nothing at all before a MAGI panel ever ran. A click opens the dashboard."""
+    crit = "#{||:#{==:#{@magi_m},2},#{||:#{==:#{@magi_b},2},#{==:#{@magi_c},2}}}"
+    verdict = ("#{?#{@magi_why},#{?%s,#[fg=%s#,bold]MAGI #[nobold]#{@magi_why},#[fg=%s#,bold]MAGI #[nobold]#{@magi_why}},"
+               "#[fg=%s]MAGI 承認}" % (crit, a["alert"], a["warn"], a["done"]))
+    body = "#{?#{e|>:#{e|-:%%s,#{@magi_at}},180},#[fg=#4d7cff]◇ MAGI 不明,%s}" % verdict
+    return "#{?#{@magi_at},#[fg=%s]│ #[range=user|magi]%s#[norange] ,}" % (muted, body)
+
+
 def pin_block(tab, tab_cur, left, tab_age=None):
     """Tab strip with pinned tabs. A window whose `@pinned` option is 1 (tmux-pin-tab; dash and sessions by default)
     is drawn in status-left, right after `left`, and left out of the scrolling window list - so it never scrolls
@@ -146,7 +158,8 @@ def apply_tmux(variant):
                               + pin_block(mark(a) + "#[default]" + num(a, "#[default]") + ":#W#{window_flags}",
                                           mark(a, "default") + "#I:#W#{window_flags}", "[#{session_name}] ",
                                           mark(a) + AGE + num(a, AGE) + ":#W#{window_flags}")
-                              + f'set -g status-right-length 80\nset -g status-right "{needs_you(a, "default")}"\n')
+                              + f'set -g status-right-length 140\n'
+                                f'set -g status-right "{needs_you(a, "default")}{magi_consensus(a, "default")}"\n')
     else:
         p, badge = palette(variant), VARIANTS[variant][0]
         t = DASH_TINT.get(variant, {})
@@ -164,8 +177,8 @@ set -g message-style "fg={p['bg']},bg={p['accent']},bold"
 set -g mode-style "fg={p['bg']},bg={p['second']}"
 set -g pane-border-style "fg={p['grey_border']}"
 set -g pane-active-border-style "fg={p['active_border']},bold"
-{pin_block(tab, tab_cur, left, tab_age)}set -g status-right-length 80
-set -g status-right "{needs_you(a, p['muted'])}"
+{pin_block(tab, tab_cur, left, tab_age)}set -g status-right-length 140
+set -g status-right "{needs_you(a, p['muted'])}{magi_consensus(a, p['muted'])}"
 """)
     hook = "source-file -q ~/.tmux/theme.conf"
     if TMUX_CONF.exists() and hook not in TMUX_CONF.read_text():

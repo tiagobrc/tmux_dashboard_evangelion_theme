@@ -1,5 +1,23 @@
 # tmux-dashboard news
 
+## 2026-11-29: MAGI consensus, no black space
+
+- **MAGI consensus** at the right end of the status bar (`MAGI 承認`, the worst unit and why, or `◇ MAGI 不明` when
+  stale), from `@magi_m/b/c`, `@magi_why` and `@magi_at`, which `magi-panel` sets on a change and every minute. A
+  hidden panel keeps sampling (every 5 s) and scanning (every 30 s) but does not draw. Click it for the dashboard.
+- **Rows follow content.** `slurm-panel` and `local-jobs-panel` report the rows their content needs (`dashlib.want`);
+  `tmux-dash-layout` sizes their row to it (4-12) and gives what it frees to the MAGI pane. A changed need re-fits the
+  dashboard after holding 20 s.
+- **MAGI**: in landscape MELCHIOR over BALTHASAR beside CASPER, so the charts keep their portrait proportions (at
+  most 8 rows, `CHART_MAX`; side by side at full height they became towers); charts scaled to their own peak, 10 minutes kept and saved across
+  restarts (`shared/magi-hist.json`); a memory chart in BALTHASAR's spare rows; two cells per core where there is room;
+  the split between units depends only on the pane size, so frames no longer move as processes come and go; CASPER
+  fills its free rows with the next-biggest consumers.
+- **Usage pane**: the rows under the month chart show where this month's money went - by model, project block and
+  session, a bar each as a share of the month (`spend_breakdown`, in the counting thread).
+- **Open threads** in the sessions pane's free rows: open handoff notes, newest first, with their next step.
+- **The wheel** no longer scrolls dashboard or session-browser panes into copy mode.
+
 ## 2026-11-29: the MAGI system panel, tabs by recent work
 
 - **MAGI system panel** (`magi-panel`) replaces btop in the dashboard: MELCHIOR·1 (compute), BALTHASAR·2 (memory and
