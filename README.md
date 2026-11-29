@@ -325,12 +325,13 @@ Close a session without losing its task.
   you worked in longest ago: your last prompt or Claude's last finished turn there (`@work_at`, stamped by
   `claude-state-hook`). A new window counts as just used. Window numbers never change, so `prefix <number>` still goes
   where it went; only the drawing order follows the work.
-- **Age shows in the colour and the length.** Bright under 15 minutes, then fading at 1 hour and 1 day. Titles get 18
+- **Age shows in the colour and the length.** Red bold under 15 minutes, then greys fading at 1 hour and 1 day. Titles get 18
   characters under an hour, 12 under a day, 8 beyond, so more tabs fit.
 - **"+N older".** The tabs that do not fit the narrowest terminal showing the session - space alone decides, not
   age. The current tab is drawn with its whole title and counted so, and the strip is refitted on every window
   switch: a short current tab lets more of the older ones out. Click it, or `prefix O`, for a
-  menu of them, most recent first. The current window is always drawn.
+  menu of them, most recent first. The current window is always drawn, and not counted in N when it is one of them.
+  The room left for status-right is what it takes right now (measured), not a fixed allowance.
 - `tmux-tabs` writes the order; tmux redraws everything else live. `tmux-tabs --print` shows it.
 
 - **Pinned tabs** stay at the left of the status bar and never scroll away. `dash` and `sessions` are pinned by their

@@ -39,10 +39,11 @@ DASH_TINT = {"magi": {"border": "#a85a1c", "active": "#ff4400", "text": "#d9772b
 # "Needs you" colours (claude-state-hook / @claude_state): alert = a permission prompt or an error, done = a finished turn
 # nobody has looked at, warn = context past CTX_WARN_K. Alert must stand out from the variant's accent: EVA-02's accent
 # is red, so its alert is yellow.
-ATTN = {"magi": {"alert": "#ff2a2a", "done": "#3cffd0", "warn": "#ffd000"},
-        "eva01": {"alert": "#ff2a2a", "done": "#ff9a3c", "warn": "#ffd000"},
-        "eva02": {"alert": "#ffd000", "done": "#3cffd0", "warn": "#f99d52"},
-        "default": {"alert": "red", "done": "green", "warn": "yellow"}}
+# fresh = the bold title of a tab worked in during the last 15 min (age()).
+ATTN = {"magi": {"alert": "#ff2a2a", "done": "#3cffd0", "warn": "#ffd000", "fresh": "#ff2a2a"},
+        "eva01": {"alert": "#ff2a2a", "done": "#ff9a3c", "warn": "#ffd000", "fresh": "#ff2a2a"},
+        "eva02": {"alert": "#ffd000", "done": "#3cffd0", "warn": "#f99d52", "fresh": "#ff2a2a"},
+        "default": {"alert": "red", "done": "green", "warn": "yellow", "fresh": "red"}}
 THEMED_TMUX_OPTIONS = ["@tab_fmt", "@tab_cur_fmt", "status-right", "status-right-length", "status-style", "message-style", "mode-style", "pane-border-style", "pane-active-border-style",
                        "status-left", "status-left-length", "window-status-format", "window-status-current-format",
                        "window-status-separator"]
@@ -102,9 +103,11 @@ def needs_you(a, sep_fg):
 
 
 # A tab's age (tmux-tabs, @work_at: your last prompt or Claude's last turn there), drawn live from %s: bright under
-# 15 min, then 1 h, 1 day, older. Neutral greys, so the accent stays the current tab's alone.
-AGE = ("#{?#{e|<:#{e|-:%s,#{@work_at}},900},#[fg=#f2f2f2,bold],#{?#{e|<:#{e|-:%s,#{@work_at}},3600},#[fg=#c4c4c4,nobold],"
-       "#{?#{e|<:#{e|-:%s,#{@work_at}},86400},#[fg=#8c8c8c,nobold],#[fg=#5c5c5c,nobold]}}}")
+# 15 min (red bold, ATTN fresh), then greys for 1 h, 1 day, older - so the accent stays the current tab's alone.
+def age(fresh):
+    return ("#{?#{e|<:#{e|-:%%s,#{@work_at}},900},#[fg=%s,bold],#{?#{e|<:#{e|-:%%s,#{@work_at}},3600},"
+            "#[fg=#c4c4c4,nobold],#{?#{e|<:#{e|-:%%s,#{@work_at}},86400},#[fg=#8c8c8c,nobold],#[fg=#5c5c5c,nobold]}}}"
+            % fresh)
 
 
 def aged_title(slogan):
@@ -157,7 +160,7 @@ def apply_tmux(variant):
         TMUX_THEME.write_text("# dash-theme: default look (no other overrides)\n"
                               + pin_block(mark(a) + "#[default]" + num(a, "#[default]") + ":#W#{window_flags}",
                                           mark(a, "default") + "#I:#W#{window_flags}", "[#{session_name}] ",
-                                          mark(a) + AGE + num(a, AGE) + ":#W#{window_flags}")
+                                          mark(a) + age(a["fresh"]) + num(a, age(a["fresh"])) + ":#W#{window_flags}")
                               + f'set -g status-right-length 140\n'
                                 f'set -g status-right "{needs_you(a, "default")}{magi_consensus(a, "default")}"\n')
     else:
@@ -167,7 +170,7 @@ def apply_tmux(variant):
         a = ATTN[variant]
         plain = f"#[fg={p['muted']},nobold]"
         tab = f"#[fg={p['muted']},bg={p['bg']}] {mark(a)}{plain}{num(a, plain)} #{{=/18/…:{SLOGAN}}} "
-        tab_age = f"#[fg={p['muted']},bg={p['bg']}] {mark(a)}{AGE}{num(a, AGE)} {aged_title(SLOGAN)} "
+        tab_age = f"#[fg={p['muted']},bg={p['bg']}] {mark(a)}{age(a['fresh'])}{num(a, age(a['fresh']))} {aged_title(SLOGAN)} "
         tab_cur = (f"#[fg={p['bg']},bg={p['accent']},bold] {mark(a, p['bg'])}#I {SLOGAN} "
                    f"#[fg={p['accent']},bg={p['bg']},nobold]{PL}")
         left = f"#[fg={p['accent']},bg={p['grey']},bold] {badge} #[fg={p['fg']},bg={p['grey']},nobold]#S #[fg={p['grey']},bg={p['bg']}]{PL} "

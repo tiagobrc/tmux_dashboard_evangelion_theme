@@ -25,7 +25,8 @@ REGISTRY = Path.home() / ".claude" / "sessions"
 LOCK = Path.home() / ".claude" / "dash" / "tabs.lock"
 SEP = "\x1f"
 TITLE_MAX = 18          # the tab format cuts a title to 18 cells (#{=/18/…:...})
-RIGHT_RESERVE = 38      # cells kept free for status-right (the needs-you list, the MAGI consensus)
+RIGHT_RESERVE = 38      # cells kept free for status-right when it cannot be measured
+RIGHT_SLACK = 4         # beyond its measured width: room for it to grow a little before the next refit
 OLDER = "#[range=user|older]#[fg=#6a6a6a] +%d older #[norange]"   # a click opens the menu (tmux.conf)
 
 
@@ -61,6 +62,16 @@ def tab(win_id, current_only=False):
     hit = "#{?#{==:#{window_id},%s},#[range=window|#{window_index}]#{T:@%s}#[norange],}"
     normal = "" if current_only else hit % (win_id, "tab_fmt")
     return "#{W:%s,%s}" % (normal, hit % (win_id, "tab_cur_fmt"))
+
+
+def right_width(client):
+    """Cells status-right takes on `client` right now, plus RIGHT_SLACK. It changes when a session starts or stops
+    needing you, and each of those runs tmux-tabs again (claude-state-hook, the window-changed hooks)."""
+    if client:
+        out = tmux("display", "-p", "-c", client, "#{T:status-right}").rstrip("\n")
+        if out or tmux("show", "-gv", "status-right").strip() == "":
+            return min(cells(re.sub(r"#\[[^\]]*\]", "", out)) + RIGHT_SLACK, 140)
+    return RIGHT_RESERVE
 
 
 def ago(secs):
@@ -102,21 +113,22 @@ def main(menu_client=None):
         label = name if title == host else title
         by_session.setdefault(sid, []).append({"id": wid, "idx": idx, "pinned": pinned == "1", "work": float(work),
                                                 "label": re.sub(r"^[^\w(]\s+", "", label), "active": active == "1"})
-    widths = {}
-    for line in tmux("list-clients", "-F", "#{session_id} #{client_width}").splitlines():
-        sid, _, w = line.partition(" ")
-        if w.isdigit():
-            widths[sid] = min(widths.get(sid, 10 ** 6), int(w))
+    widths, narrowest = {}, {}
+    for line in tmux("list-clients", "-F", "#{session_id} #{client_width} #{client_name}").splitlines():
+        sid, w, client = (line.split(" ", 2) + ["", ""])[:3]
+        if w.isdigit() and int(w) < widths.get(sid, 10 ** 6):
+            widths[sid], narrowest[sid] = int(w), client
     names = dict(l.split(SEP, 1) for l in tmux("list-sessions", "-F", "#{session_id}" + SEP + "#{session_name}")
                  .splitlines() if SEP in l)
     for sid, wins in by_session.items():
         pinned = [w for w in wins if w["pinned"]]
         rest = sorted((w for w in wins if not w["pinned"]), key=lambda w: -w["work"])
         width = widths.get(sid, 200)
+        right = right_width(narrowest.get(sid))
         # the current tab is drawn with its whole title (dash-theme's @tab_cur_fmt), so it takes its real width - and
         # the strip is redrawn on every window switch: a short current tab leaves room for more of the older ones
         cur = lambda w, cut: len(w["idx"]) + (cells(w["label"]) + 2 if w["active"] else min(cells(w["label"]), cut))
-        budget = width - RIGHT_RESERVE - (cells(names.get(sid, "")) + 10) - sum(cur(w, TITLE_MAX) + 4 for w in pinned)
+        budget = width - right - (cells(names.get(sid, "")) + 10) - sum(cur(w, TITLE_MAX) + 4 for w in pinned)
         current = next((w for w in rest if w["active"]), None)
         if current:
             budget -= cur(current, 0) + 5                   # always drawn, wherever it falls in the order
@@ -131,8 +143,10 @@ def main(menu_client=None):
             used += need
         older = [w for w in rest[len(shown):]]
         order = "".join(tab(w["id"]) for w in shown) + "".join(tab(w["id"], current_only=True) for w in older)
-        if older:
-            order += OLDER % len(older)
+        hidden = [w for w in older if not w["active"]]      # the current one is drawn even when it is an older one
+        if hidden:
+            order += OLDER % len(hidden)
+        older = hidden
         if menu_client:
             if tmux("display", "-p", "-c", menu_client, "#{session_id}").strip() == sid:
                 menu(menu_client, older)
