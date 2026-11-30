@@ -281,11 +281,15 @@ once (`claude-wake-gate`, a `UserPromptSubmit` hook that `install.sh` adds):
 ```
 ↻ Waking this session re-sends 644K tokens: $13, then $.16 a step.
   Send it again to wake it - your prompt is in the tmux buffer (prefix ]).
-  Cheaper: /exit, then prefix S, this session, Enter, n - a fresh session from its note or a digest,
-  which does not wake this one.
+  Cheaper, a fresh session from its note or a digest - it gets your prompt too:
+    /exit, then:  claude-continue 5fd8f014
 ```
 
 - Sending it again wakes the session; the gate holds only the first prompt of each cold spell.
+- **`claude-continue <id>`** (paste it after `/exit`, in the same pane) is the session browser's Enter then `n` as one
+  command: a fresh session on the thread's note, or a digest made without an API call, in the old session's folder and
+  on its model, linked so the old one folds under it. The prompt the gate held (kept for an hour) follows as your
+  request. It refuses a session still running and one already continued.
 - Slash commands pass, and so does anything it cannot price. `WAKE_GATE_USD=0` turns it off.
 
 ## Threads
@@ -328,7 +332,7 @@ Close a session without losing its task.
 - **Hot tabs keep their place.** A tab worked in during the last 15 minutes (red) keeps the place it took when it
   turned hot: a turn ending in the background, or another prompt, does not move it among the other hot ones. It
   falls back into the order by last work once it has been quiet for 15 minutes.
-- **Age shows in the colour and the length.** Red bold under 15 minutes, then greys fading at 1 hour and 1 day. Titles get 18
+- **Age shows in the colour and the length.** Green bold while a finished turn waits for you to look; otherwise red bold under 15 minutes, then greys fading at 1 hour and 1 day. Titles get 18
   characters under an hour, 12 under a day, 8 beyond, so more tabs fit.
 - **"+N older".** The tabs that do not fit the narrowest terminal showing the session - space alone decides, not
   age. The current tab is drawn with its whole title and counted so, and the strip is refitted on every window

@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Carry on a Claude session's thread in a fresh session, in this terminal - what Enter then n does in the session
+browser (prefix S), as one command to paste:
+
+    claude-continue bd4f82da          the session's id, or its first characters
+
+The fresh session starts from the thread's handoff note, or else a digest of the transcript made here without an API
+call (claude_sessions.continue_prompt), in the old session's folder and on its model, and the old session folds under it
+in the browser. The old one is not woken, so its context is not paid for again.
+
+claude-wake-gate prints this command when it holds a prompt back, and keeps that prompt: the fresh session gets it as
+your request, after it has read the note.
+"""
+import os, re, shlex, sys, time, uuid
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import claude_sessions as cs
+
+HELD = Path(os.environ.get("CLAUDE_WAKE_GATE_MARKS") or cs.HOME / ".claude" / "dash" / "wake-gate")   # claude-wake-gate: <id>.prompt
+HELD_FOR = 3600                                        # a held prompt older than this is left out
+
+
+def main(args):
+    if len(args) != 1 or args[0].startswith("-"):
+        sys.exit(__doc__.strip())
+    want = args[0]
+    rows = [r for r in cs.build() if r["id"].startswith(want) and not r.get("orphan")]
+    if len(rows) != 1:
+        sys.exit(f"claude-continue: {'no session' if not rows else f'{len(rows)} sessions'} with an id starting {want}")
+    r = rows[0]
+    if r["id"] in cs.live_map():
+        sys.exit(f"claude-continue: {r['short']} is still running - /exit it first (it is not woken by that)")
+    new = cs.links().get(r["id"])
+    if new and any(cs.PROJECTS.glob(f"*/{new}.jsonl")):
+        sys.exit(f"claude-continue: already continued as {new[:8]} - `claude --resume {new}` goes back to it")
+    prompt = cs.continue_prompt(r)
+    held = HELD / f"{r['id']}.prompt"
+    try:
+        if time.time() - held.stat().st_mtime < HELD_FOR and (text := held.read_text().strip()):
+            prompt += f"\n\nThen carry on with my request, which I had sent to the old session:\n\n{text}"
+    except OSError:
+        pass
+    new = str(uuid.uuid4())
+    model = (r.get("ctx") or {}).get("model")
+    cmd = [*shlex.split(os.environ.get("CLAUDE_BIN", "claude")), "--session-id", new]
+    if model:
+        cmd += ["--model", model]                       # a Sonnet thread does not move to the default model
+    title = re.sub(r"( \(cont\.\))+$", "", r["title"])[:48]   # one "(cont.)", however often it was continued
+    cmd += ["-n", f"{title} (cont.)", prompt]
+    cs.add_link(r["id"], new)
+    cwd = r.get("cwd")
+    if cwd and os.path.isdir(cwd):
+        os.chdir(cwd)
+    else:
+        print(f"claude-continue: its folder {cwd} is gone - starting in {os.getcwd()}", file=sys.stderr)
+    print(f"continuing {r['short']} as {new[:8]} in {os.getcwd()}", file=sys.stderr)
+    os.execvp(cmd[0], cmd)
+
+
+main(sys.argv[1:])

@@ -104,10 +104,12 @@ def needs_you(a, sep_fg):
 
 # A tab's age (tmux-tabs, @work_at: your last prompt or Claude's last turn there), drawn live from %s: bright under
 # 15 min (red bold, ATTN fresh), then greys for 1 h, 1 day, older - so the accent stays the current tab's alone.
-def age(fresh):
-    return ("#{?#{e|<:#{e|-:%%s,#{@work_at}},900},#[fg=%s,bold],#{?#{e|<:#{e|-:%%s,#{@work_at}},3600},"
-            "#[fg=#c4c4c4,nobold],#{?#{e|<:#{e|-:%%s,#{@work_at}},86400},#[fg=#8c8c8c,nobold],#[fg=#5c5c5c,nobold]}}}"
-            % fresh)
+# A finished turn you have not looked at yet (@claude_state done) is bold in the done colour instead, whatever its age.
+def age(a):
+    by_age = ("#{?#{e|<:#{e|-:%%s,#{@work_at}},900},#[fg=%s,bold],#{?#{e|<:#{e|-:%%s,#{@work_at}},3600},"
+              "#[fg=#c4c4c4,nobold],#{?#{e|<:#{e|-:%%s,#{@work_at}},86400},#[fg=#8c8c8c,nobold],#[fg=#5c5c5c,nobold]}}}"
+              % a["fresh"])
+    return "#{?#{==:#{@claude_state},done},#[fg=%s,bold],%s}" % (a["done"], by_age)
 
 
 def aged_title(slogan):
@@ -160,7 +162,7 @@ def apply_tmux(variant):
         TMUX_THEME.write_text("# dash-theme: default look (no other overrides)\n"
                               + pin_block(mark(a) + "#[default]" + num(a, "#[default]") + ":#W#{window_flags}",
                                           mark(a, "default") + "#I:#W#{window_flags}", "[#{session_name}] ",
-                                          mark(a) + age(a["fresh"]) + num(a, age(a["fresh"])) + ":#W#{window_flags}")
+                                          mark(a) + age(a) + num(a, age(a)) + ":#W#{window_flags}")
                               + f'set -g status-right-length 140\n'
                                 f'set -g status-right "{needs_you(a, "default")}{magi_consensus(a, "default")}"\n')
     else:
@@ -170,7 +172,7 @@ def apply_tmux(variant):
         a = ATTN[variant]
         plain = f"#[fg={p['muted']},nobold]"
         tab = f"#[fg={p['muted']},bg={p['bg']}] {mark(a)}{plain}{num(a, plain)} #{{=/18/…:{SLOGAN}}} "
-        tab_age = f"#[fg={p['muted']},bg={p['bg']}] {mark(a)}{age(a['fresh'])}{num(a, age(a['fresh']))} {aged_title(SLOGAN)} "
+        tab_age = f"#[fg={p['muted']},bg={p['bg']}] {mark(a)}{age(a)}{num(a, age(a))} {aged_title(SLOGAN)} "
         tab_cur = (f"#[fg={p['bg']},bg={p['accent']},bold] {mark(a, p['bg'])}#I {SLOGAN} "
                    f"#[fg={p['accent']},bg={p['bg']},nobold]{PL}")
         left = f"#[fg={p['accent']},bg={p['grey']},bold] {badge} #[fg={p['fg']},bg={p['grey']},nobold]#S #[fg={p['grey']},bg={p['bg']}]{PL} "

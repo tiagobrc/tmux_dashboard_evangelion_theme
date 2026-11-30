@@ -1,11 +1,22 @@
 # tmux-dashboard news
 
+## 2026-11-29: claude-continue, a command to paste from the wake gate
+
+- **`claude-continue <id>`**: a fresh session on a thread, in this terminal - the session browser's Enter then n as
+  one command. The wake gate now prints it (`/exit, then:  claude-continue bd4f82da`) instead of the browser key
+  sequence, and keeps the held prompt (`~/.claude/dash/wake-gate/<id>.prompt`), which the fresh session gets as your
+  request after reading the note. The "(cont.)" suffix no longer stacks on its title.
+
 ## 2026-11-29: tabs use the whole bar; recent tabs in red
 
 - **Tabs**: the room kept for status-right is its measured width now (+4), not a fixed 38 cells - on lucille that
   was 26 cells, two or three tabs, given away. "+N older" no longer counts the current tab when it is drawn from the
   older ones, so the number is what is actually hidden.
 - **Tab age**: a tab worked in during the last 15 minutes is red bold (ATTN `fresh`), not white bold.
+- **MAGI**: fixed the panel flashing an error for a moment ("deque mutated during iteration"): the SentinelOne log
+  reader thread appended while the panel counted the last minute; both now take a lock.
+- **Tab age**: a tab whose turn finished and that you have not looked at yet (`@claude_state` done) is bold in the
+  done colour (green), at any age, instead of red; it goes back to red or grey once you have seen it.
 - **Hot tabs stay put**: among the red tabs the order is the order they turned hot (`@hot_since`, newest first), so
   a background turn ending no longer shuffles them; a cold tab turning hot goes in front of them.
 

@@ -247,6 +247,7 @@ class Sentinel:
     def __init__(self):
         self.present = os.path.isdir("/Library/Sentinel")
         self.proc, self.events = None, deque(maxlen=50000)   # (time, folder or None)
+        self.lock = threading.Lock()       # the reader thread appends while the panel counts: one at a time
 
     def running(self):
         return bool(subprocess.run(["pgrep", "-x", "sentineld"], capture_output=True).stdout.strip())
@@ -270,7 +271,9 @@ class Sentinel:
     def _read(self, proc):
         for line in proc.stdout:
             m = self.HASH.search(line)
-            self.events.append((time.time(), self.folder(m.group(1)) if m else None))
+            event = (time.time(), self.folder(m.group(1)) if m else None)
+            with self.lock:
+                self.events.append(event)
 
     @staticmethod
     def folder(path):
@@ -284,7 +287,10 @@ class Sentinel:
     def stats(self):
         """(events, files hashed, {folder: n}) in the last WINDOW s, or None while the stream has not run that long."""
         now = time.time()
-        recent = [e for e in self.events if now - e[0] <= self.WINDOW]
+        with self.lock:
+            while self.events and now - self.events[0][0] > self.WINDOW:   # older than the window: done with
+                self.events.popleft()
+            recent = list(self.events)
         folders = {}
         for _, f in recent:
             if f:

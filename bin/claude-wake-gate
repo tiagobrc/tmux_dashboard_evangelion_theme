@@ -5,8 +5,9 @@ A session whose prompt cache has gone cold pays for its whole context again on t
 400-500K session on Opus - and nothing says so at the moment you type. This hook says so, once per cold spell:
 
     ↻ Waking this session re-sends 517K tokens: $4.10, then $.10 a step.
-      Send it again to wake it - your prompt is in the tmux buffer (prefix ]).
-      Cheaper: /exit, then prefix S, this session, Enter, n - a fresh session from its note or a digest.
+        Send it again to wake it - your prompt is in the tmux buffer (prefix ]).
+      Cheaper, a fresh session from its note or a digest - it gets your prompt too:
+        /exit, then:  claude-continue bd4f82da
 
 The second send of a cold spell goes through. Slash commands are never held (/clear costs nothing; /handoff and
 /compact are a choice already made), nor are sessions it cannot price (a new one, an unreadable transcript).
@@ -58,6 +59,10 @@ def main():
         os.close(os.open(mark, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
     except FileExistsError:
         return                                           # held once already: this send wakes it
+    try:                                                 # claude-continue hands it to the fresh session
+        (MARKS / f"{sid}.prompt").write_text(prompt)
+    except OSError:
+        pass
     pane = os.environ.get("TMUX_PANE")
     saved = ""
     if pane:
@@ -73,8 +78,8 @@ def main():
     reason = (f"↻ Waking this session re-sends {k} tokens: {cs.money(c['wake']).strip()}, then "
               f"{cs.money(c['step']).strip()} a step.\n"
               f"  Send it again to wake it{saved}.\n"
-              f"  Cheaper: /exit, then prefix S, this session, Enter, n - a fresh session from its note or a digest,\n"
-              f"  which does not wake this one.")
+              f"  Cheaper, a fresh session from its note or a digest - it gets your prompt too:\n"
+              f"    /exit, then:  claude-continue {sid[:8]}")
     print(json.dumps({"decision": "block", "reason": reason}))
     tidy()
 
